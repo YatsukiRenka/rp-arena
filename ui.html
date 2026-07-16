@@ -1,0 +1,365 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RP Arena</title><style>
+*{box-sizing:border-box}
+:root{--bg:#111;--panel:#1b1b1b;--border:#333;--border2:#2a2a2a;--fg:#ddd;--muted:#888;
+ --input-bg:#222;--input-bd:#444;--accent:#2d5;--accent-fg:#000;--user:#8fc7ff;--lab:#8fc7ff;
+ --warn:#a33;--live:#fa4;--dash:#444;--overlay:rgba(0,0,0,.75);--err:#f66;--shadow:rgba(0,0,0,.5)}
+body.light{--bg:#f2f2f0;--panel:#fff;--border:#ccc;--border2:#e2e2e2;--fg:#222;--muted:#777;
+ --input-bg:#fafafa;--input-bd:#bbb;--accent:#1a8f4a;--accent-fg:#fff;--user:#1a62b8;--lab:#1a62b8;
+ --warn:#c0392b;--live:#d98200;--dash:#bbb;--overlay:rgba(0,0,0,.35);--err:#c0392b;--shadow:rgba(0,0,0,.25)}
+body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+header{padding:8px 16px;background:var(--panel);display:flex;gap:12px;align-items:center;position:sticky;top:0;z-index:5;border-bottom:1px solid var(--border)}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:10px;padding:10px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;height:540px;position:relative}
+.chead{display:flex;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.chead .cid{color:var(--muted);font-size:12px;min-width:20px}
+.chead select{max-width:130px;font-size:12px}
+.hist{flex:1;overflow-y:auto;padding:8px 10px;font-size:13px;white-space:pre-wrap}
+.u{color:var(--user);margin:6px 0}.a{color:var(--fg);border-left:2px solid var(--accent);padding-left:6px;margin:6px 0}
+.a.live{border-left-color:var(--live)}
+.row{display:flex;gap:6px;padding:8px}
+textarea,input,select{background:var(--input-bg);color:var(--fg);border:1px solid var(--input-bd);border-radius:4px;padding:4px}
+textarea{resize:vertical;max-width:100%;width:100%;min-height:44px;max-height:60vh}
+.row textarea{flex:1;width:auto}
+#bc{flex:1;min-height:36px}
+button{background:var(--accent);color:var(--accent-fg);border:0;border-radius:4px;padding:4px 10px;cursor:pointer}
+button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var(--warn);color:#fff}
+.busy{opacity:.6}
+#addcard{border:2px dashed var(--dash);border-radius:8px;height:540px;display:flex;align-items:center;justify-content:center;
+ font-size:80px;color:var(--muted);cursor:pointer;user-select:none}
+#addcard:hover{color:var(--accent);border-color:var(--accent)}
+.overlay{display:none;position:fixed;inset:0;background:var(--overlay);z-index:10;overflow-y:auto}
+.panel{background:var(--panel);max-width:1050px;margin:30px auto;border-radius:10px;padding:16px;border:1px solid var(--border)}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tab{padding:6px 14px;background:var(--input-bd);border-radius:6px;cursor:pointer}.tab.on{background:var(--accent);color:var(--accent-fg)}
+.pbox,.chbox{border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:10px}
+.lab{color:var(--lab);font-size:12px}
+.frow{display:flex;gap:8px;margin:4px 0;align-items:center;flex-wrap:wrap}
+.frow input,.frow select{flex:1;min-width:0}
+.frow .fx{flex:0 0 auto}
+.mlist{margin:6px 0;border:1px solid var(--border);border-radius:4px;max-height:220px;overflow-y:auto}
+.mitem{display:flex;gap:6px;align-items:center;padding:3px 8px;border-bottom:1px solid var(--border2);font-size:13px}
+.mitem span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mitem .st{flex:0 0 auto;font-size:12px;color:var(--muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mrow{display:flex;gap:8px;align-items:center;margin:8px 0}
+.mrow>span{width:110px;flex:0 0 auto}
+.mrow input,.mrow select{flex:1}
+.pop{position:absolute;top:36px;left:8px;right:8px;background:var(--panel);border:1px solid var(--border);
+ border-radius:8px;padding:12px;z-index:4;box-shadow:0 6px 20px var(--shadow)}
+.pop h4{margin:0 0 6px 0}
+#fpanel{max-width:900px;display:flex;flex-direction:column;gap:8px}
+#ftext{height:60vh;font-family:Consolas,monospace;font-size:13px}
+.hint{color:var(--muted);font-size:12px}
+</style></head><body>
+<header><b>RP Arena</b>
+<textarea id="bc" placeholder="群发输入(发到所有会话)"></textarea>
+<button onclick="broadcast()">群发</button>
+<button class="sec" onclick="doExport()">导出全部</button>
+<button class="sec" onclick="openSettings()">设置</button>
+<button class="sec" id="themeBtn" onclick="toggleTheme()">🌙</button></header>
+<div id="grid"></div>
+
+<!-- 设置:通用 / 渠道 / 提示词 -->
+<div id="settings" class="overlay"><div class="panel">
+<div class="tabs">
+ <div class="tab on" data-t="ge" onclick="tab('ge')">通用</div>
+ <div class="tab" data-t="ch" onclick="tab('ch')">渠道</div>
+ <div class="tab" data-t="pr" onclick="tab('pr')">提示词</div>
+ <span style="flex:1"></span>
+ <button onclick="saveCfg()">保存配置</button>
+ <button class="sec" onclick="closeSettings()">关闭</button>
+</div>
+<div id="t_ge">
+ <div class="mrow"><span>每行卡片数</span><select id="ge_cols" onchange="CFG.ui=CFG.ui||{};CFG.ui.columns=parseInt(this.value)">
+  <option value="0">自动(按宽度铺满)</option>
+  <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+  <option value="4">4</option><option value="5">5</option><option value="6">6</option></select></div>
+ <div class="mrow"><span>卡片高度(px)</span><input id="ge_h" type="number" step="20"
+  onchange="CFG.ui=CFG.ui||{};CFG.ui.card_height=parseInt(this.value)||540"></div>
+ <p class="hint">保存后生效。主题(日间/夜间)用右上角按钮切换,记在浏览器本地。</p>
+</div>
+<div id="t_ch" style="display:none">
+ <p class="hint">type: openai=OpenAI兼容(base_url填到/v1) · anthropic=Claude原生(填域名根,可伪装Claude Code) · gemini=Gemini原生(填域名根)。<br>
+ 模型列表供卡片下拉选择;「测试」对该模型发一条 ping 验证可用性。</p>
+ <div id="chBox"></div>
+ <button class="sec" onclick="addCh()">+ 添加渠道</button>
+</div>
+<div id="t_pr" style="display:none">
+ <p class="hint">提示词档案 = 框架文件 + 世界书(关键词触发注入) + 用户角色文件 + 追加说明 + 替换规则(对拼好的 System 依序字符串替换,可表达 A/B 消融等任何变体)。文件路径相对工具目录,点「编辑」直接改内容。</p>
+ <div id="prBox"></div>
+ <button class="sec" onclick="addPr()">+ 添加提示词档案</button>
+</div>
+</div></div>
+
+<!-- 文件编辑器 -->
+<div id="feditor" class="overlay"><div class="panel" id="fpanel">
+<div style="display:flex;gap:8px;align-items:center"><b id="fname"></b><span style="flex:1"></span>
+<button onclick="saveFile()">保存文件</button><button class="sec" onclick="$('feditor').style.display='none'">关闭</button></div>
+<textarea id="ftext"></textarea>
+</div></div>
+
+<script>
+let S=[],CFG=null;
+const $=id=>document.getElementById(id);
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');}
+async function post(u,b){return (await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})).json();}
+
+async function refresh(){
+ [S,CFG]=await Promise.all([(await fetch('/api/sessions')).json(),(await fetch('/api/config')).json()]);
+ render();}
+
+function chModels(chId){const ch=CFG.channels.find(c=>c.id==chId);return (ch&&ch.models)||[];}
+function cardH(){return ((CFG.ui||{}).card_height)||540;}
+
+function applyGrid(){
+ const g=$('grid');const cols=((CFG.ui||{}).columns)||0;
+ g.style.gridTemplateColumns=cols>0?`repeat(${cols},1fr)`:'repeat(auto-fill,minmax(420px,1fr))';}
+
+function cardHtml(s,i){
+ const models=[...new Set([s.model,...chModels(s.channel)].filter(Boolean))];
+ let h=`<div class="chead"><span class="cid">#${s.id}</span>
+  <select title="渠道" onchange="cardSet(${i},'channel',this.value)">
+   ${CFG.channels.map(ch=>`<option ${s.channel==ch.id?'selected':''}>${ch.id}</option>`).join('')}</select>
+  <select title="模型" onchange="cardSet(${i},'model',this.value)">
+   ${models.map(m=>`<option ${s.model==m?'selected':''}>${m}</option>`).join('')}</select>
+  <select title="提示词" onchange="cardSet(${i},'prompt',this.value)">
+   ${CFG.prompts.map(p=>`<option ${s.prompt==p.id?'selected':''}>${p.id}</option>`).join('')}</select>
+  <span style="flex:1"></span>
+  <button class="sec" title="撤销一轮" onclick="undo('${s.id}')">↩</button>
+  <button class="sec" title="清空历史" onclick="resetS('${s.id}')">⟲</button>
+  <button class="sec" title="参数" onclick="openParams('${s.id}')">⚙</button>
+  <button class="warn" title="删除卡片" onclick="delCard('${s.id}')">✕</button>
+ </div><div class="hist" id="h_${s.id}">`;
+ for(const m of s.messages){h+=`<div class="${m.role=='user'?'u':'a'}">${esc(m.content)}</div>`;}
+ h+=`</div><div class="row"><textarea id="in_${s.id}"></textarea><button onclick="send('${s.id}')">发送</button></div>`;
+ return h;}
+
+function render(){
+ const y=window.scrollY;
+ const drafts={};for(const s of S){const ta=$('in_'+s.id);if(ta)drafts[s.id]=ta.value;}
+ const g=$('grid');g.innerHTML='';applyGrid();
+ S.forEach((s,i)=>{
+  const c=document.createElement('div');c.className='card';c.id='c_'+s.id;c.style.height=cardH()+'px';
+  c.innerHTML=cardHtml(s,i);g.appendChild(c);
+  if(drafts[s.id])$('in_'+s.id).value=drafts[s.id];
+  const hist=c.querySelector('.hist');hist.scrollTop=hist.scrollHeight;
+ });
+ const add=document.createElement('div');add.id='addcard';add.textContent='+';add.style.height=cardH()+'px';
+ add.onclick=addCard;g.appendChild(add);
+ window.scrollTo(0,y);}
+
+function renderCard(i){
+ const s=S[i];const c=$('c_'+s.id);if(!c)return;
+ const draft=$('in_'+s.id)?.value||'';
+ c.innerHTML=cardHtml(s,i);
+ if(draft)$('in_'+s.id).value=draft;
+ const hist=c.querySelector('.hist');hist.scrollTop=hist.scrollHeight;}
+
+async function cardSet(i,key,val){
+ CFG.sessions[i][key]=val;S[i][key]=val;
+ if(key=='channel'){const ms=chModels(val);if(ms.length){CFG.sessions[i].model=ms[0];S[i].model=ms[0];}}
+ await post('/api/config',CFG);
+ renderCard(i);}  /* 只重绘本卡片,不动页面滚动 */
+
+function nextId(){let mx=0;for(const s of CFG.sessions){const n=parseInt(s.id);if(!isNaN(n)&&n>mx)mx=n;}return String(mx+1);}
+async function addCard(){
+ const ch=CFG.channels[0];if(!ch)return alert('先在设置里添加渠道');
+ CFG.sessions.push({id:nextId(),channel:ch.id,model:(ch.models||[])[0]||'',
+  prompt:(CFG.prompts[0]||{}).id||'',params:{temperature:0.8,max_tokens:2000,stream:true}});
+ await post('/api/config',CFG);refresh();}
+async function delCard(id){
+ if(!confirm('确认删除卡片 #'+id+'?(对话历史文件保留在 state/ 下)'))return;
+ CFG.sessions=CFG.sessions.filter(s=>s.id!=id);
+ await post('/api/config',CFG);refresh();}
+
+/* ---------- 卡片内参数浮层 ---------- */
+function openParams(id){
+ const card=$('c_'+id);
+ const old=card.querySelector('.pop');if(old){old.remove();return;}
+ const s=CFG.sessions.find(x=>x.id==id);const p=s.params||{};
+ const d=document.createElement('div');d.className='pop';
+ d.innerHTML=`<h4>参数 <span class="hint">#${id}</span></h4>
+  <div class="mrow"><span>temperature</span><input id="pp_temp_${id}" type="number" step="0.1" value="${p.temperature??''}"></div>
+  <div class="mrow"><span>max_tokens</span><input id="pp_max_${id}" type="number" step="100" value="${p.max_tokens??''}"></div>
+  <div class="mrow"><span>流式输出</span><select id="pp_stream_${id}">
+   <option value="on" ${p.stream!==false?'selected':''}>开启(默认)</option>
+   <option value="off" ${p.stream===false?'selected':''}>关闭</option></select></div>
+  <div class="mrow"><span>思维预算</span><select id="pp_think_${id}"
+    onchange="$('pp_tbr_${id}').style.display=this.value=='custom'?'flex':'none'">
+   ${[['','不设置(跟随默认)'],['off','关闭思考'],['low','低(≈2k)'],['medium','中(≈8k)'],['high','高(≈16k)'],['custom','自定义 tokens']]
+    .map(([v,t])=>`<option value="${v}" ${(p.thinking_mode||'')==v?'selected':''}>${t}</option>`).join('')}</select></div>
+  <div class="mrow" id="pp_tbr_${id}" style="display:${p.thinking_mode=='custom'?'flex':'none'}">
+   <span>预算 tokens</span><input id="pp_tb_${id}" type="number" step="1024" value="${p.thinking_budget||4096}"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end">
+   <button class="sec" onclick="this.closest('.pop').remove()">取消</button>
+   <button onclick="saveParams('${id}')">保存</button></div>`;
+ card.appendChild(d);}
+async function saveParams(id){
+ const s=CFG.sessions.find(x=>x.id==id);s.params=s.params||{};
+ const v=k=>$(`pp_${k}_${id}`).value;
+ if(v('temp')!=='')s.params.temperature=parseFloat(v('temp'));else delete s.params.temperature;
+ if(v('max')!=='')s.params.max_tokens=parseInt(v('max'));else delete s.params.max_tokens;
+ s.params.stream=v('stream')!='off';
+ const tm=v('think');
+ if(tm)s.params.thinking_mode=tm;else delete s.params.thinking_mode;
+ if(tm=='custom')s.params.thinking_budget=parseInt(v('tb'))||4096;else delete s.params.thinking_budget;
+ await post('/api/config',CFG);
+ $('c_'+id).querySelector('.pop')?.remove();}
+
+/* ---------- 发送(SSE 流式) ---------- */
+async function send(id,text){
+ const ta=$('in_'+id);const t=(text!==undefined?text:ta.value).trim();if(!t)return;
+ const card=$('c_'+id);card?.classList.add('busy');
+ const hist=$('h_'+id);
+ const ud=document.createElement('div');ud.className='u';ud.textContent=t;hist.appendChild(ud);
+ const ad=document.createElement('div');ad.className='a live';ad.textContent='';hist.appendChild(ad);
+ hist.scrollTop=hist.scrollHeight;
+ if(text===undefined&&ta)ta.value='';
+ let failed=false;
+ try{
+  const res=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text:t})});
+  const reader=res.body.getReader();const dec=new TextDecoder();let buf='';
+  while(true){
+   const {done,value}=await reader.read();if(done)break;
+   buf+=dec.decode(value,{stream:true});
+   let idx;
+   while((idx=buf.indexOf('\n\n'))>=0){
+    const line=buf.slice(0,idx).trim();buf=buf.slice(idx+2);
+    if(!line.startsWith('data:'))continue;
+    const d=JSON.parse(line.slice(5));
+    if(d.t=='d'){ad.textContent+=d.text;hist.scrollTop=hist.scrollHeight;}
+    else if(d.t=='retry'){ad.textContent+='\n[重试'+d.n+':'+d.error+']\n';}
+    else if(d.t=='e'){ad.textContent+='\n[失败:'+d.error+']';failed=true;}
+   }}
+ }catch(e){ad.textContent+='\n[连接中断:'+e+']';failed=true;}
+ card?.classList.remove('busy');
+ ad.classList.remove('live');
+ /* 只刷新本卡片数据,不整页重绘 */
+ const all=await (await fetch('/api/sessions')).json();
+ const i=S.findIndex(x=>x.id==id);
+ if(i>=0){S[i]=all.find(x=>x.id==id)||S[i];renderCard(i);}}
+function broadcast(){const t=$('bc').value.trim();if(!t)return;for(const s of S)send(s.id,t);$('bc').value='';}
+async function undo(id){await post('/api/undo',{id});
+ const all=await (await fetch('/api/sessions')).json();
+ const i=S.findIndex(x=>x.id==id);if(i>=0){S[i]=all.find(x=>x.id==id)||S[i];renderCard(i);}}
+async function resetS(id){if(!confirm('清空 #'+id+' 的对话?'))return;await post('/api/reset',{id});
+ const i=S.findIndex(x=>x.id==id);if(i>=0){S[i].messages=[];renderCard(i);}}
+async function doExport(){const r=await (await fetch('/api/export',{method:'POST'})).json();alert('已导出到 '+r.dir);}
+
+/* ---------- 设置 ---------- */
+async function openSettings(){
+ CFG=await (await fetch('/api/config')).json();
+ $('ge_cols').value=String(((CFG.ui||{}).columns)||0);
+ $('ge_h').value=cardH();
+ drawCh();drawPr();$('settings').style.display='block';}
+function closeSettings(){$('settings').style.display='none';refresh();}
+function tab(t){for(const el of document.querySelectorAll('.tab'))el.classList.toggle('on',el.dataset.t==t);
+ $('t_ge').style.display=t=='ge'?'':'none';$('t_ch').style.display=t=='ch'?'':'none';$('t_pr').style.display=t=='pr'?'':'none';}
+
+function drawCh(){
+ const B=$('chBox');B.innerHTML='';
+ CFG.channels.forEach((c,i)=>{
+  const d=document.createElement('div');d.className='chbox';
+  const models=(c.models||[]).map((m,j)=>`
+   <div class="mitem"><span>${esc(m)}</span><span class="st" id="mst_${i}_${j}"></span>
+    <button class="sec fx" onclick="testModel(${i},${j})">测试</button>
+    <button class="warn fx" onclick="CFG.channels[${i}].models.splice(${j},1);drawCh()">删</button></div>`).join('');
+  d.innerHTML=`<div class="frow">
+    <span class="lab">id</span><input style="flex:0 1 110px" value="${esc(c.id)}" onchange="CFG.channels[${i}].id=this.value">
+    <span class="lab">名称</span><input style="flex:0 1 140px" value="${esc(c.name||'')}" onchange="CFG.channels[${i}].name=this.value">
+    <span class="lab">type</span><select class="fx" onchange="CFG.channels[${i}].type=this.value;drawCh()">
+     ${['openai','anthropic','gemini'].map(t=>`<option ${c.type==t?'selected':''}>${t}</option>`).join('')}</select>
+    ${c.type=='anthropic'?`<label class="fx" style="font-size:12px"><input type="checkbox" ${c.cc_disguise!==false?'checked':''}
+     onchange="CFG.channels[${i}].cc_disguise=this.checked"> 伪装Claude Code</label>`:''}
+    <span style="flex:1"></span>
+    <button class="warn fx" onclick="if(confirm('删除渠道 ${esc(c.id)}?')){CFG.channels.splice(${i},1);drawCh();}">删除渠道</button></div>
+   <div class="frow"><span class="lab" style="width:64px">base_url</span><input value="${esc(c.base_url||'')}" onchange="CFG.channels[${i}].base_url=this.value"></div>
+   <div class="frow"><span class="lab" style="width:64px">api_key</span><input type="password" value="${esc(c.api_key||'')}" onchange="CFG.channels[${i}].api_key=this.value"></div>
+   <div class="lab">模型列表</div>
+   <div class="mlist">${models||'<div class="mitem hint">(空)</div>'}</div>
+   <div class="frow"><input id="addm_${i}" placeholder="模型名,手动添加">
+    <button class="sec fx" onclick="const v=$('addm_${i}').value.trim();if(v){(CFG.channels[${i}].models=CFG.channels[${i}].models||[]).push(v);drawCh();}">添加</button>
+    <button class="sec fx" onclick="fetchModels(${i})">从上游获取</button></div>`;
+  B.appendChild(d);});}
+function addCh(){CFG.channels.push({id:'ch'+(CFG.channels.length+1),name:'',type:'openai',base_url:'',api_key:'',models:[]});drawCh();}
+async function fetchModels(i){
+ await post('/api/config',CFG);
+ const r=await (await fetch('/api/models?channel='+encodeURIComponent(CFG.channels[i].id))).json();
+ if(r.error)return alert('失败: '+r.error);
+ const merged=[...new Set([...(CFG.channels[i].models||[]),...r])];
+ const added=merged.length-(CFG.channels[i].models||[]).length;
+ CFG.channels[i].models=merged;drawCh();
+ alert(`上游返回 ${r.length} 个,新增 ${added} 个,当前共 ${merged.length} 个`);}
+async function testModel(i,j){
+ await post('/api/config',CFG);
+ const st=$('mst_'+i+'_'+j);st.textContent='测试中…';st.style.color='var(--muted)';
+ const r=await post('/api/test_model',{channel:CFG.channels[i].id,model:CFG.channels[i].models[j]});
+ if(r.ok){st.textContent='✓ '+r.latency+'s '+(r.reply||'');st.style.color='var(--accent)';}
+ else{st.textContent='✗ '+r.error;st.style.color='var(--err)';st.title=r.error;}}
+
+let PR_OPEN={};
+function drawPr(){
+ const B=$('prBox');B.innerHTML='';
+ CFG.prompts.forEach((p,i)=>{
+  const d=document.createElement('div');d.className='pbox';
+  const open=!!PR_OPEN[p.id];
+  const reps=(p.replacements||[]).map(r=>JSON.stringify(r)).join('\n');
+  let head=`<div class="frow" style="cursor:pointer" onclick="PR_OPEN['${esc(p.id)}']=!PR_OPEN['${esc(p.id)}'];drawPr()">
+   <b>${open?'▾':'▸'} ${esc(p.id)}</b><span class="hint">${esc(p.name||'')}</span><span style="flex:1"></span>
+   <button class="warn fx" onclick="event.stopPropagation();if(confirm('删除档案 ${esc(p.id)}?')){CFG.prompts.splice(${i},1);drawPr();}">删除</button></div>`;
+  let body='';
+  if(open){
+   body=`<div class="frow">
+   <span class="lab">id</span><input style="flex:0 1 120px" value="${esc(p.id)}" onchange="CFG.prompts[${i}].id=this.value">
+   <span class="lab">名称</span><input style="flex:0 1 160px" value="${esc(p.name||'')}" onchange="CFG.prompts[${i}].name=this.value">
+   <span class="lab">扫描深度</span><input style="flex:0 1 56px" value="${p.scan_depth||10}" onchange="CFG.prompts[${i}].scan_depth=parseInt(this.value)||10"></div>
+   ${['base_prompt_file','worldbook_file','persona_file'].map(k=>`
+    <div class="frow"><span class="lab" style="width:130px">${k}</span>
+    <input value="${esc(p[k]||'')}" onchange="CFG.prompts[${i}].${k}=this.value">
+    <button class="sec fx" onclick="editFile(CFG.prompts[${i}].${k})">编辑</button></div>`).join('')}
+   <div style="margin:3px 0"><span class="lab">extra_system(追加到 System 末尾)</span>
+    <textarea onchange="CFG.prompts[${i}].extra_system=this.value">${esc(p.extra_system||'')}</textarea></div>
+   <div><span class="lab">替换规则 —— 拼装完 System 后,把「查找」文字整体替换为「替换」文字。用于不改源文件就做变体:删掉某段协议、改一处措辞、A/B 消融等。每行一条 JSON,依序执行。<br>
+    例:<code>["## 二、人格内核","## 二、性格概述"]</code>(把小节标题换掉)· <code>["&lt;节奏协议&gt;",""]</code>(删除该标记)</span>
+    <textarea style="font-family:Consolas,monospace" onchange="try{CFG.prompts[${i}].replacements=this.value.split('\\n').filter(x=>x.trim()).map(x=>JSON.parse(x))}catch(e){alert('JSON 有误:'+e)}">${esc(reps)}</textarea></div>
+   <div class="frow" style="margin-top:6px">
+    <span class="lab fx">预览用模拟消息</span>
+    <input id="pv_in_${i}" placeholder="模拟最近一条玩家消息,用于触发世界书关键词(如:Jill Dana)">
+    <button class="sec fx" onclick="previewPr(${i})">预览拼装结果</button>
+    <span class="hint fx" id="pv_n_${i}"></span></div>
+   <textarea id="pv_out_${i}" readonly style="display:none;height:220px;font-family:Consolas,monospace;font-size:12px"></textarea>`;
+  }
+  d.innerHTML=head+body;
+  B.appendChild(d);});}
+async function previewPr(i){
+ const r=await post('/api/preview',{prompt:CFG.prompts[i],sample:$('pv_in_'+i).value});
+ const out=$('pv_out_'+i),n=$('pv_n_'+i);
+ if(!r.ok){n.textContent='✗ '+r.error;return;}
+ out.style.display='block';out.value=r.system;
+ n.textContent=r.chars+' 字符';}
+function addPr(){const id='p'+(CFG.prompts.length+1);
+ CFG.prompts.push({id,name:'',base_prompt_file:'',worldbook_file:'',persona_file:'',extra_system:'',scan_depth:10,replacements:[]});
+ PR_OPEN[id]=true;drawPr();}
+
+async function saveCfg(){const r=await post('/api/config',CFG);alert(r.ok?'已保存':'保存失败: '+r.error);refresh();}
+
+/* ---------- 文件编辑器 ---------- */
+let FPATH=null;
+async function editFile(path){
+ if(!path)return alert('先填文件路径');
+ FPATH=path;
+ const r=await (await fetch('/api/file?path='+encodeURIComponent(path))).json();
+ if(!r.ok)return alert(r.error);
+ $('fname').textContent=path;$('ftext').value=r.content;$('feditor').style.display='block';}
+async function saveFile(){const r=await post('/api/file',{path:FPATH,content:$('ftext').value});alert(r.ok?'已保存':'失败: '+r.error);}
+
+/* ---------- 主题(默认日间) ---------- */
+function applyTheme(t){
+ document.body.classList.toggle('light',t=='light');
+ $('themeBtn').textContent=t=='light'?'🌙':'☀';
+ localStorage.setItem('rpa_theme',t);}
+function toggleTheme(){applyTheme(document.body.classList.contains('light')?'dark':'light');}
+applyTheme(localStorage.getItem('rpa_theme')||'light');
+
+refresh();
+</script></body></html>

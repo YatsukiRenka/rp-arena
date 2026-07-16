@@ -1,0 +1,482 @@
+# -*- coding: utf-8 -*-
+"""RP Arena —— 多模型角色扮演并行测试台
+
+  pip install flask requests
+  python rp_arena.py [config.json]
+  浏览器打开 http://127.0.0.1:7860 ,右上角「设置」可视化配置渠道/提示词。
+
+渠道协议:
+  openai    → {base_url}/chat/completions            (base_url 填到 /v1)
+  anthropic → {base_url}/v1/messages                 (base_url 填域名根;可伪装 Claude Code)
+  gemini    → {base_url}/v1beta/models/{m}:generateContent / :streamGenerateContent
+
+流式:默认开启,卡片 ⚙ 可切换;/api/send 统一以 SSE 返回(非流式也走同一事件格式)。
+思维预算:off/low/medium/high/custom(tokens),按协议映射(openai=reasoning_effort,
+anthropic=thinking.budget_tokens,gemini=thinkingConfig.thinkingBudget)。
+"""
+import json, os, re, sys, time, threading
+import logging
+from logging.handlers import RotatingFileHandler
+from flask import Flask, request, jsonify, Response
+import requests
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'config.json')
+STATE_DIR = os.path.join(HERE, 'state')
+EXPORT_DIR = os.path.join(HERE, 'exports')
+LOG_DIR = os.path.join(HERE, 'logs')
+os.makedirs(STATE_DIR, exist_ok=True)
+os.makedirs(EXPORT_DIR, exist_ok=True)
+os.makedirs(LOG_DIR, exist_ok=True)
+
+LOG = logging.getLogger('rp_arena')
+LOG.setLevel(logging.INFO)
+_h = RotatingFileHandler(os.path.join(LOG_DIR, 'rp_arena.log'),
+                         maxBytes=5 * 1024 * 1024, backupCount=3, encoding='utf-8')
+_h.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+LOG.addHandler(_h)
+
+THINK_RE = re.compile(r'<think(?:ing)?>.*?</think(?:ing)?>', re.S)
+
+def strip_think(text):
+    """去掉部分模型泄漏到正文里的思考块(<think>/<thinking>,含未闭合的前缀情况)。"""
+    text = THINK_RE.sub('', text)
+    m = re.match(r'\s*<think(?:ing)?>', text)
+    if m:  # 只有开标签没闭合:内容全是思考,丢弃到最后一个闭合处或整体
+        text = re.sub(r'\s*<think(?:ing)?>.*', '', text, flags=re.S)
+    return text.strip()
+
+CFG_LOCK = threading.Lock()
+CC_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
+THINK_BUDGETS = {'low': 2048, 'medium': 8192, 'high': 16384}
+
+def load_cfg():
+    return json.load(open(CFG_PATH, encoding='utf-8'))
+
+def save_cfg(cfg):
+    with CFG_LOCK:
+        json.dump(cfg, open(CFG_PATH, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+
+def by_id(items, iid):
+    for x in items:
+        if x['id'] == iid:
+            return x
+    raise KeyError(iid)
+
+app = Flask(__name__)
+LOCKS = {}
+
+# ---------- 提示词组装 ----------
+
+def entry_keys(entry):
+    k = entry['key']
+    for p in ('_or_', '_and_'):
+        if k.startswith(p):
+            return k[len(p):].split('@wb@')
+    return [k]
+
+def read_asset(path):
+    if not path:
+        return ''
+    return open(os.path.join(HERE, path), encoding='utf-8').read()
+
+def build_system(prompt_cfg, messages):
+    parts = []
+    base = read_asset(prompt_cfg.get('base_prompt_file'))
+    if base:
+        parts.append(base)
+    wb_file = prompt_cfg.get('worldbook_file')
+    if wb_file:
+        wb = json.load(open(os.path.join(HERE, wb_file), encoding='utf-8'))['world_book']
+        depth = int(prompt_cfg.get('scan_depth', 10))
+        recent = ' '.join(m['content'] for m in messages[-depth:])
+        inject = []
+        for e in wb:
+            if not e.get('enable', True):
+                continue
+            if e.get('match_type') == 3 and e['key'] == '.+':
+                inject.append(e['value'])
+            elif any(kw in recent for kw in entry_keys(e)):
+                inject.append(e['value'])
+        if inject:
+            parts.append('[世界书注入条目]\n' + '\n\n'.join(inject))
+    persona = read_asset(prompt_cfg.get('persona_file'))
+    if persona:
+        parts.append('[用户自定义提示词]\n' + persona)
+    if prompt_cfg.get('extra_system'):
+        parts.append(prompt_cfg['extra_system'])
+    system = '\n\n'.join(parts)
+    for pair in prompt_cfg.get('replacements', []):
+        if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0]:
+            system = system.replace(pair[0], pair[1])
+    return system
+
+# ---------- 参数与思维预算 ----------
+
+def think_of(params):
+    """返回 (mode, budget) mode∈ None/'off'/'low'/'medium'/'high'/'custom'"""
+    mode = params.get('thinking_mode') or None
+    if mode in (None, '', 'none'):
+        return None, 0
+    if mode == 'custom':
+        return 'custom', int(params.get('thinking_budget') or 4096)
+    if mode in THINK_BUDGETS:
+        return mode, THINK_BUDGETS[mode]
+    return 'off', 0
+
+# ---------- 三协议调用(统一产出文本增量迭代器) ----------
+
+def sse_lines(resp):
+    for raw in resp.iter_lines(decode_unicode=False):
+        if not raw:
+            continue
+        line = raw.decode('utf-8', errors='replace')
+        if line.startswith('data:'):
+            data = line[5:].strip()
+            if data and data != '[DONE]':
+                try:
+                    yield json.loads(data)
+                except json.JSONDecodeError:
+                    pass
+
+def call_openai(ch, model, params, system, messages, stream):
+    url = ch['base_url'].rstrip('/') + '/chat/completions'
+    payload = {'model': model, 'messages': [{'role': 'system', 'content': system}] + messages}
+    if 'temperature' in params:
+        payload['temperature'] = params['temperature']
+    if 'max_tokens' in params:
+        payload['max_tokens'] = params['max_tokens']
+    mode, _ = think_of(params)
+    if mode in THINK_BUDGETS or mode == 'custom':
+        payload['reasoning_effort'] = mode if mode in THINK_BUDGETS else 'medium'
+    elif mode == 'off':
+        payload['reasoning_effort'] = 'minimal'
+    headers = {'Authorization': f"Bearer {ch['api_key']}", 'Content-Type': 'application/json'}
+    if stream:
+        payload['stream'] = True
+        r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        def gen():
+            for d in sse_lines(r):
+                try:
+                    delta = d['choices'][0]['delta'].get('content')
+                except (KeyError, IndexError):
+                    delta = None
+                if delta:
+                    yield delta
+        return gen()
+    r = requests.post(url, json=payload, headers=headers, timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+    msg = r.json()['choices'][0].get('message', {})
+    content = msg.get('content') or ''
+    if not content and msg.get('reasoning_content'):
+        raise RuntimeError('上游只返回了思维内容没有正文(content 为空),请调大 max_tokens 或降低思维预算')
+    return iter([content])
+
+def call_anthropic(ch, model, params, system, messages, stream):
+    url = ch['base_url'].rstrip('/') + '/v1/messages'
+    mode, budget = think_of(params)
+    max_tokens = int(params.get('max_tokens', 2000))
+    payload = {'model': model, 'messages': messages, 'max_tokens': max_tokens}
+    disguise = ch.get('cc_disguise', True)
+    payload['system'] = ([{'type': 'text', 'text': CC_SYSTEM}, {'type': 'text', 'text': system}]
+                         if disguise else system)
+    if mode in THINK_BUDGETS or mode == 'custom':
+        payload['thinking'] = {'type': 'enabled', 'budget_tokens': budget}
+        payload['max_tokens'] = max(max_tokens, budget + 2000)  # max_tokens 必须大于思维预算
+    elif 'temperature' in params:
+        payload['temperature'] = params['temperature']       # 开思维时不可设 temperature
+    key = ch['api_key']
+    headers = {'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'}
+    if key.startswith('sk-ant-oat'):
+        headers['Authorization'] = f'Bearer {key}'
+        headers['anthropic-beta'] = 'oauth-2025-04-20,claude-code-20250219'
+    else:
+        headers['x-api-key'] = key
+        if disguise:
+            headers['anthropic-beta'] = 'claude-code-20250219'
+    if disguise:
+        headers['user-agent'] = 'claude-cli/2.1.6 (external, cli)'
+        headers['x-app'] = 'cli'
+    if stream:
+        payload['stream'] = True
+        r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        def gen():
+            for d in sse_lines(r):
+                if d.get('type') == 'content_block_delta' and d['delta'].get('type') == 'text_delta':
+                    yield d['delta']['text']
+        return gen()
+    r = requests.post(url, json=payload, headers=headers, timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+    blocks = r.json().get('content', [])
+    return iter(['\n'.join(b.get('text', '') for b in blocks if b.get('type') == 'text')])
+
+def call_gemini(ch, model, params, system, messages, stream):
+    verb = 'streamGenerateContent' if stream else 'generateContent'
+    url = ch['base_url'].rstrip('/') + f'/v1beta/models/{model}:{verb}'
+    if stream:
+        url += '?alt=sse'
+    contents = [{'role': 'user' if m['role'] == 'user' else 'model',
+                 'parts': [{'text': m['content']}]} for m in messages]
+    gen_cfg = {}
+    if 'temperature' in params:
+        gen_cfg['temperature'] = params['temperature']
+    if 'max_tokens' in params:
+        gen_cfg['maxOutputTokens'] = params['max_tokens']
+    mode, budget = think_of(params)
+    if mode == 'off':
+        gen_cfg['thinkingConfig'] = {'thinkingBudget': 0}
+    elif mode:
+        gen_cfg['thinkingConfig'] = {'thinkingBudget': budget}
+    payload = {'contents': contents, 'systemInstruction': {'parts': [{'text': system}]}}
+    if gen_cfg:
+        payload['generationConfig'] = gen_cfg
+    headers = {'x-goog-api-key': ch['api_key'], 'Content-Type': 'application/json'}
+    if stream:
+        r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        def g():
+            for d in sse_lines(r):
+                try:
+                    for p in d['candidates'][0]['content']['parts']:
+                        if p.get('text') and not p.get('thought'):
+                            yield p['text']
+                except (KeyError, IndexError):
+                    pass
+        return g()
+    r = requests.post(url, json=payload, headers=headers, timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+    try:
+        parts = r.json()['candidates'][0]['content']['parts']
+        return iter(['\n'.join(p.get('text', '') for p in parts if not p.get('thought'))])
+    except (KeyError, IndexError):
+        raise RuntimeError('gemini 响应无内容: ' + r.text[:300])
+
+CALLERS = {'openai': call_openai, 'anthropic': call_anthropic, 'gemini': call_gemini}
+
+def list_models(ch):
+    t = ch.get('type', 'openai')
+    try:
+        if t == 'openai':
+            r = requests.get(ch['base_url'].rstrip('/') + '/models', timeout=30,
+                             headers={'Authorization': f"Bearer {ch['api_key']}"})
+            return [m['id'] for m in r.json().get('data', [])]
+        if t == 'anthropic':
+            r = requests.get(ch['base_url'].rstrip('/') + '/v1/models', timeout=30,
+                             headers={'x-api-key': ch['api_key'], 'anthropic-version': '2023-06-01'})
+            return [m['id'] for m in r.json().get('data', [])]
+        if t == 'gemini':
+            r = requests.get(ch['base_url'].rstrip('/') + '/v1beta/models', timeout=30,
+                             headers={'x-goog-api-key': ch['api_key']})
+            return [m['name'].split('/')[-1] for m in r.json().get('models', [])]
+    except Exception as e:
+        return {'error': str(e)[:200]}
+    return []
+
+# ---------- 会话状态 ----------
+
+def s_path(sid):
+    return os.path.join(STATE_DIR, f'{sid}.json')
+
+def load_state(sid):
+    if os.path.exists(s_path(sid)):
+        return json.load(open(s_path(sid), encoding='utf-8'))
+    return {'messages': []}
+
+def save_state(sid, st):
+    json.dump(st, open(s_path(sid), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+
+# ---------- API ----------
+
+@app.get('/api/config')
+def api_config_get():
+    return jsonify(load_cfg())
+
+@app.post('/api/config')
+def api_config_set():
+    cfg = request.get_json()
+    for key in ('channels', 'prompts', 'sessions'):
+        if key not in cfg:
+            return jsonify({'ok': False, 'error': f'缺少 {key}'})
+    save_cfg(cfg)
+    return jsonify({'ok': True})
+
+@app.get('/api/models')
+def api_models():
+    cfg = load_cfg()
+    ch = by_id(cfg['channels'], request.args['channel'])
+    return jsonify(list_models(ch))
+
+@app.post('/api/test_model')
+def api_test_model():
+    d = request.get_json()
+    cfg = load_cfg()
+    ch = by_id(cfg['channels'], d['channel'])
+    t0 = time.time()
+    try:
+        it = CALLERS[ch.get('type', 'openai')](ch, d['model'], {'max_tokens': 256},
+                                               'You are a test.', [{'role': 'user', 'content': 'ping,回复pong即可'}], False)
+        text = strip_think(''.join(it))
+        latency = round(time.time() - t0, 1)
+        LOG.info(f"test_model ch={d['channel']} model={d['model']} ok={bool(text)} {latency}s reply={text[:60]!r}")
+        if not text:
+            return jsonify({'ok': False, 'error': f'空回复({latency}s,token 可能全被思考消耗)'})
+        return jsonify({'ok': True, 'latency': latency, 'reply': text[:60]})
+    except Exception as e:
+        LOG.warning(f"test_model ch={d['channel']} model={d['model']} err={str(e)[:300]}")
+        return jsonify({'ok': False, 'error': str(e)[:300]})
+
+@app.post('/api/preview')
+def api_preview():
+    """预览提示词档案拼装结果。接收未保存的档案对象;sample 模拟最近消息用于世界书触发。"""
+    d = request.get_json()
+    pr = d.get('prompt', {})
+    sample = d.get('sample', '')
+    msgs = [{'role': 'user', 'content': sample}] if sample else []
+    try:
+        system = build_system(pr, msgs)
+        return jsonify({'ok': True, 'system': system, 'chars': len(system)})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)[:300]})
+
+@app.get('/api/file')
+def api_file_get():
+    p = os.path.realpath(os.path.join(HERE, request.args['path']))
+    if not p.startswith(HERE):
+        return jsonify({'ok': False, 'error': 'path out of scope'})
+    if not os.path.exists(p):
+        return jsonify({'ok': True, 'content': ''})
+    return jsonify({'ok': True, 'content': open(p, encoding='utf-8').read()})
+
+@app.post('/api/file')
+def api_file_put():
+    d = request.get_json()
+    p = os.path.realpath(os.path.join(HERE, d['path']))
+    if not p.startswith(HERE):
+        return jsonify({'ok': False, 'error': 'path out of scope'})
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, 'w', encoding='utf-8').write(d['content'])
+    return jsonify({'ok': True})
+
+@app.get('/api/sessions')
+def api_sessions():
+    cfg = load_cfg()
+    out = []
+    for s in cfg['sessions']:
+        st = load_state(s['id'])
+        out.append({**s, 'messages': st['messages']})
+    return jsonify(out)
+
+@app.post('/api/send')
+def api_send():
+    d = request.get_json()
+    sid, text = d['id'], d['text'].strip()
+    cfg = load_cfg()
+    s = by_id(cfg['sessions'], sid)
+    ch = by_id(cfg['channels'], s['channel'])
+    pr = by_id(cfg['prompts'], s['prompt'])
+    params = s.get('params', {})
+    stream = params.get('stream', True)
+
+    def ev(obj):
+        return 'data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n'
+
+    def generate():
+        if not text:
+            yield ev({'t': 'e', 'error': 'empty input'})
+            return
+        lock = LOCKS.setdefault(sid, threading.Lock())
+        with lock:
+            t0 = time.time()
+            LOG.info(f"send sid={sid} ch={s['channel']} model={s['model']} prompt={s['prompt']} "
+                     f"stream={stream} in={len(text)}ch")
+            st = load_state(sid)
+            msgs = st['messages'] + [{'role': 'user', 'content': text}]
+            system = build_system(pr, msgs)
+            acc, err = '', None
+            for attempt in range(3):
+                try:
+                    acc = ''
+                    for chunk in CALLERS[ch.get('type', 'openai')](ch, s['model'], params, system, msgs, stream):
+                        acc += chunk
+                        yield ev({'t': 'd', 'text': chunk})
+                    err = None
+                    break
+                except Exception as e:
+                    err = str(e)[:300]
+                    LOG.warning(f'send sid={sid} attempt={attempt + 1} err={err}')
+                    yield ev({'t': 'retry', 'n': attempt + 1, 'error': err})
+                    time.sleep(3 * (attempt + 1))
+            acc = strip_think(acc)
+            if err or not acc:
+                LOG.error(f'send sid={sid} FAILED err={err or "空回复"}')
+                yield ev({'t': 'e', 'error': err or '空回复'})
+                return
+            st['messages'] = msgs + [{'role': 'assistant', 'content': acc}]
+            save_state(sid, st)
+            LOG.info(f'send sid={sid} done {round(time.time() - t0, 1)}s out={len(acc)}ch')
+            yield ev({'t': 'done'})
+
+    return Response(generate(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+@app.post('/api/undo')
+def api_undo():
+    sid = request.get_json()['id']
+    st = load_state(sid)
+    while st['messages'] and st['messages'][-1]['role'] == 'assistant':
+        st['messages'].pop()
+    if st['messages']:
+        st['messages'].pop()
+    save_state(sid, st)
+    return jsonify({'ok': True})
+
+@app.post('/api/reset')
+def api_reset():
+    save_state(request.get_json()['id'], {'messages': []})
+    return jsonify({'ok': True})
+
+@app.post('/api/export')
+def api_export():
+    cfg = load_cfg()
+    ts = time.strftime('%Y%m%d-%H%M%S')
+    out_dir = os.path.join(EXPORT_DIR, ts)
+    os.makedirs(out_dir, exist_ok=True)
+    rows = ['session,channel,model,prompt,rounds,score,notes']
+    for s in cfg['sessions']:
+        st = load_state(s['id'])
+        n = sum(1 for m in st['messages'] if m['role'] == 'user')
+        rows.append(f"{s['id']},{s['channel']},{s['model']},{s['prompt']},{n},,")
+        with open(os.path.join(out_dir, f"{s['id']}.md"), 'w', encoding='utf-8') as f:
+            f.write(f"# #{s['id']} · channel={s['channel']} · model={s['model']} · prompt={s['prompt']}\n\n")
+            rnd = 0
+            for m in st['messages']:
+                if m['role'] == 'user':
+                    rnd += 1
+                    f.write(f"### R{rnd} 玩家\n\n{m['content']}\n\n")
+                else:
+                    lines = len([l for l in m['content'].splitlines() if l.strip().startswith('**')])
+                    f.write(f"### R{rnd} AI({lines}行)\n\n{m['content']}\n\n### R{rnd} 评注\n\n(在此评分/备注)\n\n")
+    with open(os.path.join(out_dir, 'scores.csv'), 'w', encoding='utf-8') as f:
+        f.write('\n'.join(rows))
+    return jsonify({'ok': True, 'dir': out_dir})
+
+@app.get('/')
+def index():
+    return Response(open(os.path.join(HERE, 'ui.html'), encoding='utf-8').read(), mimetype='text/html')
+
+if __name__ == '__main__':
+    if not os.path.exists(CFG_PATH):
+        example = os.path.join(HERE, 'config.example.json')
+        if os.path.exists(example):
+            save_cfg(json.load(open(example, encoding='utf-8')))
+            print(f'未找到 {CFG_PATH},已从 config.example.json 复制,请在设置页填入 key')
+    cfg = load_cfg()
+    app.run(host='127.0.0.1', port=int(cfg.get('port', 7860)), threaded=True)

@@ -1,0 +1,11 @@
+# 密钥与本地数据
+config.json
+state/
+exports/
+logs/
+server.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
