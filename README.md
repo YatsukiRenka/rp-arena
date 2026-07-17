@@ -16,6 +16,10 @@ A local web arena for benchmarking roleplay prompts across multiple LLMs side by
 
 RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话,最后一键导出全部对话(带评分槽)做人工评审。
 
+## 效果图
+
+<img width="2532" height="2259" alt="1" src="https://github.com/user-attachments/assets/e17d9629-f595-49c5-ac91-8bd765c212de" />
+
 ## 特性
 
 - **三协议渠道**:OpenAI 兼容 `/chat/completions`、Claude 原生 `/v1/messages`、Gemini 原生 `generateContent`;端点/密钥逐渠道自定义,支持第三方中转。
