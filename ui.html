@@ -203,6 +203,7 @@ async function saveParams(id){
  const tm=v('think');
  if(tm)s.params.thinking_mode=tm;else delete s.params.thinking_mode;
  if(tm=='custom')s.params.thinking_budget=parseInt(v('tb'))||4096;else delete s.params.thinking_budget;
+ delete s.params.context_1m;
  await post('/api/config',CFG);
  $('c_'+id).querySelector('.pop')?.remove();}
 
@@ -262,6 +263,9 @@ function drawCh(){
   const d=document.createElement('div');d.className='chbox';
   const models=(c.models||[]).map((m,j)=>`
    <div class="mitem"><span>${esc(m)}</span><span class="st" id="mst_${i}_${j}"></span>
+    ${c.type=='anthropic'?(m.includes('[1m]')
+     ?`<label class="fx hint" style="font-size:12px" title="模型名自带[1m],恒开"><input type="checkbox" checked disabled> 1m</label>`
+     :`<label class="fx" style="font-size:12px" title="为该模型附带 1M 上下文 beta 头"><input type="checkbox" ${(c.ctx1m||{})[m]?'checked':''} onchange="tog1m(${i},${j},this)"> 1m</label>`):''}
     <button class="sec fx" onclick="testModel(${i},${j})">测试</button>
     <button class="warn fx" onclick="CFG.channels[${i}].models.splice(${j},1);drawCh()">删</button></div>`).join('');
   d.innerHTML=`<div class="frow">
@@ -282,6 +286,8 @@ function drawCh(){
     <button class="sec fx" onclick="fetchModels(${i})">从上游获取</button></div>`;
   B.appendChild(d);});}
 function addCh(){CFG.channels.push({id:'ch'+(CFG.channels.length+1),name:'',type:'openai',base_url:'',api_key:'',models:[]});drawCh();}
+function tog1m(i,j,el){const c=CFG.channels[i];const m=c.models[j];c.ctx1m=c.ctx1m||{};
+ if(el.checked)c.ctx1m[m]=true;else delete c.ctx1m[m];}
 async function fetchModels(i){
  await post('/api/config',CFG);
  const r=await (await fetch('/api/models?channel='+encodeURIComponent(CFG.channels[i].id))).json();

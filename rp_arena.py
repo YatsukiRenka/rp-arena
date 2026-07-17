@@ -190,13 +190,18 @@ def call_anthropic(ch, model, params, system, messages, stream):
         payload['temperature'] = params['temperature']       # 开思维时不可设 temperature
     key = ch['api_key']
     headers = {'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'}
+    betas = []
     if key.startswith('sk-ant-oat'):
         headers['Authorization'] = f'Bearer {key}'
-        headers['anthropic-beta'] = 'oauth-2025-04-20,claude-code-20250219'
+        betas += ['oauth-2025-04-20', 'claude-code-20250219']
     else:
         headers['x-api-key'] = key
         if disguise:
-            headers['anthropic-beta'] = 'claude-code-20250219'
+            betas.append('claude-code-20250219')
+    if '[1m]' in model or ch.get('ctx1m', {}).get(model):
+        betas.append('context-1m-2025-08-07')  # 1M 上下文;模型名带 [1m] 或渠道勾选时附带
+    if betas:
+        headers['anthropic-beta'] = ','.join(betas)
     if disguise:
         headers['user-agent'] = 'claude-cli/2.1.6 (external, cli)'
         headers['x-app'] = 'cli'
@@ -217,10 +222,9 @@ def call_anthropic(ch, model, params, system, messages, stream):
     return iter(['\n'.join(b.get('text', '') for b in blocks if b.get('type') == 'text')])
 
 def call_gemini(ch, model, params, system, messages, stream):
-    verb = 'streamGenerateContent' if stream else 'generateContent'
-    url = ch['base_url'].rstrip('/') + f'/v1beta/models/{model}:{verb}'
-    if stream:
-        url += '?alt=sse'
+    # 统一走 SSE 路由:官方两种形式都支持,部分中转只实现 alt=sse 这一条;
+    # 非流式场景把流聚合成整段返回。
+    url = ch['base_url'].rstrip('/') + f'/v1beta/models/{model}:streamGenerateContent?alt=sse'
     contents = [{'role': 'user' if m['role'] == 'user' else 'model',
                  'parts': [{'text': m['content']}]} for m in messages]
     gen_cfg = {}
@@ -237,48 +241,57 @@ def call_gemini(ch, model, params, system, messages, stream):
     if gen_cfg:
         payload['generationConfig'] = gen_cfg
     headers = {'x-goog-api-key': ch['api_key'], 'Content-Type': 'application/json'}
-    if stream:
-        r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
-        if r.status_code != 200:
-            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
-        def g():
-            for d in sse_lines(r):
-                try:
-                    for p in d['candidates'][0]['content']['parts']:
-                        if p.get('text') and not p.get('thought'):
-                            yield p['text']
-                except (KeyError, IndexError):
-                    pass
-        return g()
-    r = requests.post(url, json=payload, headers=headers, timeout=600)
+    r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
     if r.status_code != 200:
         raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
-    try:
-        parts = r.json()['candidates'][0]['content']['parts']
-        return iter(['\n'.join(p.get('text', '') for p in parts if not p.get('thought'))])
-    except (KeyError, IndexError):
-        raise RuntimeError('gemini 响应无内容: ' + r.text[:300])
+    def g():
+        for d in sse_lines(r):
+            try:
+                for p in d['candidates'][0]['content']['parts']:
+                    if p.get('text') and not p.get('thought'):
+                        yield p['text']
+            except (KeyError, IndexError):
+                pass
+    if stream:
+        return g()
+    return iter([''.join(g())])
 
 CALLERS = {'openai': call_openai, 'anthropic': call_anthropic, 'gemini': call_gemini}
 
+def _fetch_models(url, headers, shape):
+    r = requests.get(url, timeout=30, headers=headers)
+    if r.status_code != 200:
+        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:150]}')
+    try:
+        data = r.json()
+    except ValueError:
+        raise RuntimeError(f'非 JSON 响应: {r.text[:150]}')
+    if shape == 'gemini':
+        return [m['name'].split('/')[-1] for m in data.get('models', [])]
+    return [m['id'] for m in data.get('data', [])]
+
 def list_models(ch):
     t = ch.get('type', 'openai')
-    try:
-        if t == 'openai':
-            r = requests.get(ch['base_url'].rstrip('/') + '/models', timeout=30,
-                             headers={'Authorization': f"Bearer {ch['api_key']}"})
-            return [m['id'] for m in r.json().get('data', [])]
-        if t == 'anthropic':
-            r = requests.get(ch['base_url'].rstrip('/') + '/v1/models', timeout=30,
-                             headers={'x-api-key': ch['api_key'], 'anthropic-version': '2023-06-01'})
-            return [m['id'] for m in r.json().get('data', [])]
-        if t == 'gemini':
-            r = requests.get(ch['base_url'].rstrip('/') + '/v1beta/models', timeout=30,
-                             headers={'x-goog-api-key': ch['api_key']})
-            return [m['name'].split('/')[-1] for m in r.json().get('models', [])]
-    except Exception as e:
-        return {'error': str(e)[:200]}
-    return []
+    base, key = ch['base_url'].rstrip('/'), ch['api_key']
+    bearer = {'Authorization': f'Bearer {key}'}
+    if t == 'openai':
+        tries = [('/models', bearer, 'openai')]
+    elif t == 'anthropic':  # 官方认 x-api-key,中转普遍只认 Bearer,依次试
+        tries = [('/v1/models', {'x-api-key': key, 'anthropic-version': '2023-06-01'}, 'openai'),
+                 ('/v1/models', bearer, 'openai')]
+    else:  # gemini 原生路由,中转多半没实现,退回 OpenAI 风格
+        tries = [('/v1beta/models', {'x-goog-api-key': key}, 'gemini'),
+                 ('/v1/models', bearer, 'openai')]
+    errs = []
+    for path, headers, shape in tries:
+        try:
+            out = _fetch_models(base + path, headers, shape)
+            LOG.info(f"list_models ch={ch['id']} via {path} n={len(out)}")
+            return out
+        except Exception as e:
+            errs.append(f'{path}: {str(e)[:120]}')
+    LOG.warning(f"list_models ch={ch['id']} err={' | '.join(errs)}")
+    return {'error': ' | '.join(errs)[:300]}
 
 # ---------- 会话状态 ----------
 
