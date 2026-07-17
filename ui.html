@@ -17,6 +17,20 @@ header{padding:8px 16px;background:var(--panel);display:flex;gap:12px;align-item
 .hist{flex:1;overflow-y:auto;padding:8px 10px;font-size:13px;white-space:pre-wrap}
 .u{color:var(--user);margin:6px 0}.a{color:var(--fg);border-left:2px solid var(--accent);padding-left:6px;margin:6px 0}
 .a.live{border-left-color:var(--live)}
+.a.err{border-left-color:var(--err);color:var(--err)}
+#gh{display:flex;color:var(--fg);opacity:.75}#gh:hover{opacity:1}
+.mfoot{display:flex;gap:8px;align-items:center;margin-top:3px;font-size:11px;color:var(--muted)}
+.mcopy{background:none;border:0;color:var(--muted);cursor:pointer;padding:0;font-size:13px;line-height:1}
+.mcopy:hover{color:var(--accent)}
+.mmeta{cursor:pointer}.mmeta:hover{color:var(--accent)}
+.mpop{position:absolute;right:16px;background:var(--panel);border:1px solid var(--border);border-radius:8px;
+ padding:10px 14px;z-index:6;box-shadow:0 6px 20px var(--shadow);font-size:12px;white-space:pre-line;cursor:pointer}
+.hist pre{background:var(--input-bg);border:1px solid var(--border2);border-radius:4px;padding:6px;overflow-x:auto;margin:2px 0}
+.hist code{background:var(--input-bg);border-radius:3px;padding:0 3px}
+.hist .mdh{font-weight:700}
+.hist blockquote{border-left:3px solid var(--muted);margin:2px 0 2px 4px;padding-left:8px;color:var(--muted)}
+.hist hr{border:0;border-top:1px solid var(--border)}
+.reprow textarea{flex:1;width:auto;min-height:28px;font-family:Consolas,monospace;font-size:12px}
 .row{display:flex;gap:6px;padding:8px}
 textarea,input,select{background:var(--input-bg);color:var(--fg);border:1px solid var(--input-bd);border-radius:4px;padding:4px}
 textarea{resize:vertical;max-width:100%;width:100%;min-height:44px;max-height:60vh}
@@ -52,11 +66,15 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 .hint{color:var(--muted);font-size:12px}
 </style></head><body>
 <header><b>RP Arena</b>
+<select id="profSel" title="配置方案(切换时当前方案自动保存)" style="max-width:150px;font-size:13px" onchange="profAct('load',this.value)"></select>
 <textarea id="bc" placeholder="群发输入(发到所有会话)"></textarea>
 <button onclick="broadcast()">群发</button>
+<button class="sec" title="所有卡片撤回最近一轮" onclick="undoAll()">↩</button>
+<button class="sec" title="清空所有卡片历史" onclick="resetAll()">⟲</button>
 <button class="sec" onclick="doExport()">导出全部</button>
 <button class="sec" onclick="openSettings()">设置</button>
-<button class="sec" id="themeBtn" onclick="toggleTheme()">🌙</button></header>
+<button class="sec" id="themeBtn" onclick="toggleTheme()">🌙</button>
+<a id="gh" href="https://github.com/YatsukiRenka/rp-arena" target="_blank" title="GitHub 仓库"><svg height="22" width="22" viewBox="0 0 16 16" fill="currentColor" aria-label="GitHub"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a></header>
 <div id="grid"></div>
 
 <!-- 设置:通用 / 渠道 / 提示词 -->
@@ -77,6 +95,17 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
  <div class="mrow"><span>卡片高度(px)</span><input id="ge_h" type="number" step="20"
   onchange="CFG.ui=CFG.ui||{};CFG.ui.card_height=parseInt(this.value)||540"></div>
  <p class="hint">保存后生效。主题(日间/夜间)用右上角按钮切换,记在浏览器本地。</p>
+ <hr style="border:0;border-top:1px solid var(--border)">
+ <div class="mrow"><span>配置方案</span><select id="pm_sel"></select>
+  <button class="sec" onclick="profAct('load',$('pm_sel').value)">切换</button>
+  <button class="sec" title="下载所选方案为独立 JSON 文件(含渠道密钥,注意保管)" onclick="exportProf()">导出所选</button>
+  <button class="warn" onclick="if(confirm('删除方案 '+$('pm_sel').value+'?(其对话历史保留在 state/ 下)'))profAct('del',$('pm_sel').value)">删除所选</button></div>
+ <div class="mrow"><span>新方案名</span><input id="pm_name" placeholder="输入名称后点右侧按钮">
+  <button class="sec" onclick="profAct('new',$('pm_name').value)">新建(沿用渠道)</button>
+  <button class="sec" onclick="profAct('save',$('pm_name').value)">当前另存为</button>
+  <button class="sec" title="把下拉选中的方案改名为「新方案名」,对话历史一并迁移" onclick="renameProf()">重命名所选</button>
+  <button class="sec" onclick="importProf()">导入方案文件</button></div>
+ <p class="hint">方案 = 一整套配置(渠道/提示词/卡片),各方案的对话历史相互独立;切换时当前方案自动保存。「新建」沿用当前渠道、清空提示词与卡片;「重命名所选」把下拉选中的方案改为「新方案名」;导出的方案文件含渠道 api_key,请勿外传。</p>
 </div>
 <div id="t_ch" style="display:none">
  <p class="hint">type: openai=OpenAI兼容(base_url填到/v1) · anthropic=Claude原生(填域名根,可伪装Claude Code) · gemini=Gemini原生(填域名根)。<br>
@@ -99,14 +128,65 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 </div></div>
 
 <script>
-let S=[],CFG=null;
+let S=[],CFG=null,PROFS=null;
 const $=id=>document.getElementById(id);
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');}
+function md(s){/* 轻量 markdown:代码块/行内码/标题/粗斜体/引用/列表/分隔线 */
+ s=esc(s);
+ s=s.replace(/```\w*\n?([\s\S]*?)```/g,(_,c)=>'<pre>'+c.replace(/\n$/,'')+'</pre>');
+ s=s.replace(/`([^`\n]+)`/g,'<code>$1</code>');
+ s=s.replace(/^#{1,6} +(.+)$/gm,'<span class="mdh">$1</span>');
+ s=s.replace(/\*\*\*([^*\n]+)\*\*\*/g,'<b><i>$1</i></b>');
+ s=s.replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>');
+ s=s.replace(/(^|[^\w*])\*([^*\n]+)\*(?![\w*])/g,'$1<i>$2</i>');
+ s=s.replace(/^&gt; ?(.*)$/gm,'<blockquote>$1</blockquote>');
+ s=s.replace(/^( *)[-*] +/gm,'$1• ');
+ s=s.replace(/^-{3,}$/gm,'<hr>');
+ return s;}
 async function post(u,b){return (await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})).json();}
 
 async function refresh(){
- [S,CFG]=await Promise.all([(await fetch('/api/sessions')).json(),(await fetch('/api/config')).json()]);
- render();}
+ [S,CFG,PROFS]=await Promise.all([(await fetch('/api/sessions')).json(),(await fetch('/api/config')).json(),
+  (await fetch('/api/profiles')).json()]);
+ drawProfSel();render();}
+function drawProfSel(){
+ const el=$('profSel');if(!el||!PROFS)return;
+ el.innerHTML=PROFS.list.map(n=>`<option ${n==PROFS.current?'selected':''}>${esc(n)}</option>`).join('');}
+async function profAct(act,name,extra){
+ if(!name)return alert('先输入/选择方案名');
+ const r=await post('/api/profiles',{action:act,name,...(extra||{})});
+ if(!r||r.ok===false){alert('失败: '+(r&&r.error||'未知错误'));drawProfSel();return;}
+ await refresh();
+ if($('settings').style.display=='block')openSettings();}
+function profName(n){return n.replace(/[\\/:*?"<>|\s]+/g,'_');}
+async function exportProf(){
+ const n=$('pm_sel').value;if(!n)return;
+ if(PROFS&&n==PROFS.current)await post('/api/profiles',{action:'save',name:n});  // 先落盘最新快照
+ const r=await (await fetch('/api/file?path='+encodeURIComponent('configs/'+n+'.json'))).json();
+ if(!r.ok||!r.content)return alert('导出失败: '+(r.error||'快照为空'));
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([r.content],{type:'application/json'}));
+ a.download=n+'.rparena.json';a.click();URL.revokeObjectURL(a.href);}
+function importProf(){
+ const inp=document.createElement('input');inp.type='file';inp.accept='.json,application/json';
+ inp.onchange=async()=>{
+  const f=inp.files[0];if(!f)return;
+  let data;try{data=JSON.parse(await f.text());}catch(e){return alert('JSON 解析失败: '+e);}
+  if(!data.channels&&!data.prompts&&!data.sessions)return alert('不是 RP Arena 配置方案文件');
+  let name=prompt('导入为方案名:',data.profile||f.name.replace(/\.rparena\.json$|\.json$/i,''));
+  if(!name)return;name=profName(name);
+  if(PROFS&&name==PROFS.current)return alert('不能覆盖当前使用中的方案,请换个名字');
+  if(PROFS&&PROFS.list.includes(name)&&!confirm('方案 '+name+' 已存在,覆盖其配置?'))return;
+  data.profile=name;
+  const r=await post('/api/file',{path:'configs/'+name+'.json',content:JSON.stringify(data,null,1)});
+  if(!r.ok)return alert('写入失败: '+r.error);
+  await refresh();if($('settings').style.display=='block')openSettings();
+  alert('已导入方案 '+name+',从下拉框切换使用');};
+ inp.click();}
+async function renameProf(){
+ const old=$('pm_sel').value,name=$('pm_name').value.trim();
+ if(!name)return alert('在「新方案名」里输入新名称');
+ await profAct('rename',profName(name),{old});}
 
 function chModels(chId){const ch=CFG.channels.find(c=>c.id==chId);return (ch&&ch.models)||[];}
 function cardH(){return ((CFG.ui||{}).card_height)||540;}
@@ -119,6 +199,7 @@ function cardHtml(s,i){
  const models=[...new Set([s.model,...chModels(s.channel)].filter(Boolean))];
  let h=`<div class="chead"><span class="cid">#${s.id}</span>
   <select title="渠道" onchange="cardSet(${i},'channel',this.value)">
+   ${CFG.channels.some(c=>c.id==s.channel)?'':`<option value="${esc(s.channel)}" selected>⚠${esc(s.channel)}(失效)</option>`}
    ${CFG.channels.map(ch=>`<option ${s.channel==ch.id?'selected':''}>${ch.id}</option>`).join('')}</select>
   <select title="模型" onchange="cardSet(${i},'model',this.value)">
    ${models.map(m=>`<option ${s.model==m?'selected':''}>${m}</option>`).join('')}</select>
@@ -130,7 +211,17 @@ function cardHtml(s,i){
   <button class="sec" title="参数" onclick="openParams('${s.id}')">⚙</button>
   <button class="warn" title="删除卡片" onclick="delCard('${s.id}')">✕</button>
  </div><div class="hist" id="h_${s.id}">`;
- for(const m of s.messages){h+=`<div class="${m.role=='user'?'u':'a'}">${esc(m.content)}</div>`;}
+ s.messages.forEach((m,k)=>{
+  const u=m.meta&&m.meta.usage;
+  let foot=`<div class="mfoot"><button class="mcopy" title="复制原文" onclick="copyMsg('${s.id}',${k},this)">⧉</button><span style="flex:1"></span>`;
+  if(m.role!='user'){
+   const tok=u?(u.in+u.out+(u.think||0))+' tok':'~'+Math.ceil(m.content.length/2)+' tok';
+   const ms=m.meta&&m.meta.ms!=null?' · '+(m.meta.ms/1000).toFixed(1)+'s':'';
+   foot+=`<span class="mmeta" title="点击查看明细" onclick="metaPop('${s.id}',${k},this)">${tok}${ms}</span>`;
+  }
+  foot+='</div>';
+  h+=`<div class="${m.role=='user'?'u':'a'}"><div>${md(m.content)}</div>${foot}</div>`;});
+ if(s.err)h+=`<div class="a err">${esc(s.err)}</div>`;
  h+=`</div><div class="row"><textarea id="in_${s.id}"></textarea><button onclick="send('${s.id}')">发送</button></div>`;
  return h;}
 
@@ -216,9 +307,9 @@ async function send(id,text){
  const ad=document.createElement('div');ad.className='a live';ad.textContent='';hist.appendChild(ad);
  hist.scrollTop=hist.scrollHeight;
  if(text===undefined&&ta)ta.value='';
- let failed=false;
+ let retries=[],fatal=null,doneOk=false,res=null;
  try{
-  const res=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text:t})});
+  res=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text:t})});
   const reader=res.body.getReader();const dec=new TextDecoder();let buf='';
   while(true){
    const {done,value}=await reader.read();if(done)break;
@@ -229,27 +320,60 @@ async function send(id,text){
     if(!line.startsWith('data:'))continue;
     const d=JSON.parse(line.slice(5));
     if(d.t=='d'){ad.textContent+=d.text;hist.scrollTop=hist.scrollHeight;}
-    else if(d.t=='retry'){ad.textContent+='\n[重试'+d.n+':'+d.error+']\n';}
-    else if(d.t=='e'){ad.textContent+='\n[失败:'+d.error+']';failed=true;}
+    else if(d.t=='retry'){retries.push('重试'+d.n+': '+d.error);ad.textContent+='\n[重试'+d.n+':'+d.error+']\n';}
+    else if(d.t=='e'){fatal=d.error;}
+    else if(d.t=='done'){doneOk=true;}
    }}
- }catch(e){ad.textContent+='\n[连接中断:'+e+']';failed=true;}
+ }catch(e){fatal='连接中断: '+e;}
+ if(!doneOk&&!fatal)fatal='服务端无有效响应(HTTP '+(res?res.status:'?')+'),详见 logs/ 下日志';
  card?.classList.remove('busy');
  ad.classList.remove('live');
- /* 只刷新本卡片数据,不整页重绘 */
+ /* 只刷新本卡片数据;失败信息记在 s.err,随卡片重绘保留显示,下次发送成功才清除 */
  const all=await (await fetch('/api/sessions')).json();
  const i=S.findIndex(x=>x.id==id);
- if(i>=0){S[i]=all.find(x=>x.id==id)||S[i];renderCard(i);}}
+ if(i>=0){S[i]=all.find(x=>x.id==id)||S[i];
+  S[i].err=fatal?('[失败] '+fatal+(retries.length?'\n'+retries.join('\n'):'')):null;
+  renderCard(i);}}
 function broadcast(){const t=$('bc').value.trim();if(!t)return;for(const s of S)send(s.id,t);$('bc').value='';}
 async function undo(id){await post('/api/undo',{id});
  const all=await (await fetch('/api/sessions')).json();
  const i=S.findIndex(x=>x.id==id);if(i>=0){S[i]=all.find(x=>x.id==id)||S[i];renderCard(i);}}
 async function resetS(id){if(!confirm('清空 #'+id+' 的对话?'))return;await post('/api/reset',{id});
- const i=S.findIndex(x=>x.id==id);if(i>=0){S[i].messages=[];renderCard(i);}}
+ const i=S.findIndex(x=>x.id==id);if(i>=0){S[i].messages=[];S[i].err=null;renderCard(i);}}
+async function undoAll(){if(!confirm('对所有卡片撤回最近一轮?'))return;
+ await Promise.all(S.map(s=>post('/api/undo',{id:s.id})));refresh();}
+async function resetAll(){if(!confirm('清空所有卡片的对话历史?'))return;
+ await Promise.all(S.map(s=>post('/api/reset',{id:s.id})));refresh();}
 async function doExport(){const r=await (await fetch('/api/export',{method:'POST'})).json();alert('已导出到 '+r.dir);}
+async function copyMsg(id,k,btn){
+ const s=S.find(x=>x.id==id);if(!s)return;
+ try{await navigator.clipboard.writeText(s.messages[k].content);}
+ catch(e){const ta=document.createElement('textarea');ta.value=s.messages[k].content;
+  document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();}
+ const t=btn.textContent;btn.textContent='✓';setTimeout(()=>btn.textContent=t,800);}
+function metaPop(id,k,el){
+ const card=$('c_'+id);const old=card.querySelector('.mpop');if(old){old.remove();return;}
+ const s=S.find(x=>x.id==id);const m=s.messages[k];const meta=m.meta||{};const u=meta.usage;
+ const L=[];
+ if(u){L.push('输入 tokens: '+u.in);L.push('输出 tokens: '+u.out);
+  if(u.think)L.push('思考 tokens: '+u.think);
+  L.push('合计: '+(u.in+u.out+(u.think||0)));L.push('来源: 上游 usage 统计');}
+ else{L.push('输出估算: ~'+Math.ceil(m.content.length/2)+' tok(按字符数/2)');
+  L.push('来源: 本地估算,上游未返回 usage');}
+ if(meta.ms!=null)L.push('总耗时: '+(meta.ms/1000).toFixed(2)+'s');
+ if(meta.first_ms!=null)L.push('首字延迟: '+(meta.first_ms/1000).toFixed(2)+'s');
+ L.push('正文字符: '+m.content.length);
+ const d=document.createElement('div');d.className='mpop';d.textContent=L.join('\n');d.title='点击关闭';
+ const r=el.getBoundingClientRect(),cr=card.getBoundingClientRect();
+ d.style.top=Math.min(Math.max(34,r.top-cr.top-10),card.clientHeight-140)+'px';
+ card.appendChild(d);d.onclick=()=>d.remove();}
 
 /* ---------- 设置 ---------- */
 async function openSettings(){
  CFG=await (await fetch('/api/config')).json();
+ PROFS=await (await fetch('/api/profiles')).json();
+ drawProfSel();
+ $('pm_sel').innerHTML=PROFS.list.map(n=>`<option value="${esc(n)}" ${n==PROFS.current?'selected':''}>${esc(n)}${n==PROFS.current?'(当前)':''}</option>`).join('');
  $('ge_cols').value=String(((CFG.ui||{}).columns)||0);
  $('ge_h').value=cardH();
  drawCh();drawPr();$('settings').style.display='block';}
@@ -257,35 +381,46 @@ function closeSettings(){$('settings').style.display='none';refresh();}
 function tab(t){for(const el of document.querySelectorAll('.tab'))el.classList.toggle('on',el.dataset.t==t);
  $('t_ge').style.display=t=='ge'?'':'none';$('t_ch').style.display=t=='ch'?'':'none';$('t_pr').style.display=t=='pr'?'':'none';}
 
+let CH_OPEN={};
 function drawCh(){
  const B=$('chBox');B.innerHTML='';
  CFG.channels.forEach((c,i)=>{
   const d=document.createElement('div');d.className='chbox';
-  const models=(c.models||[]).map((m,j)=>`
-   <div class="mitem"><span>${esc(m)}</span><span class="st" id="mst_${i}_${j}"></span>
-    ${c.type=='anthropic'?(m.includes('[1m]')
-     ?`<label class="fx hint" style="font-size:12px" title="模型名自带[1m],恒开"><input type="checkbox" checked disabled> 1m</label>`
-     :`<label class="fx" style="font-size:12px" title="为该模型附带 1M 上下文 beta 头"><input type="checkbox" ${(c.ctx1m||{})[m]?'checked':''} onchange="tog1m(${i},${j},this)"> 1m</label>`):''}
-    <button class="sec fx" onclick="testModel(${i},${j})">测试</button>
-    <button class="warn fx" onclick="CFG.channels[${i}].models.splice(${j},1);drawCh()">删</button></div>`).join('');
-  d.innerHTML=`<div class="frow">
-    <span class="lab">id</span><input style="flex:0 1 110px" value="${esc(c.id)}" onchange="CFG.channels[${i}].id=this.value">
-    <span class="lab">名称</span><input style="flex:0 1 140px" value="${esc(c.name||'')}" onchange="CFG.channels[${i}].name=this.value">
-    <span class="lab">type</span><select class="fx" onchange="CFG.channels[${i}].type=this.value;drawCh()">
-     ${['openai','anthropic','gemini'].map(t=>`<option ${c.type==t?'selected':''}>${t}</option>`).join('')}</select>
-    ${c.type=='anthropic'?`<label class="fx" style="font-size:12px"><input type="checkbox" ${c.cc_disguise!==false?'checked':''}
-     onchange="CFG.channels[${i}].cc_disguise=this.checked"> 伪装Claude Code</label>`:''}
-    <span style="flex:1"></span>
-    <button class="warn fx" onclick="if(confirm('删除渠道 ${esc(c.id)}?')){CFG.channels.splice(${i},1);drawCh();}">删除渠道</button></div>
-   <div class="frow"><span class="lab" style="width:64px">base_url</span><input value="${esc(c.base_url||'')}" onchange="CFG.channels[${i}].base_url=this.value"></div>
-   <div class="frow"><span class="lab" style="width:64px">api_key</span><input type="password" value="${esc(c.api_key||'')}" onchange="CFG.channels[${i}].api_key=this.value"></div>
-   <div class="lab">模型列表</div>
-   <div class="mlist">${models||'<div class="mitem hint">(空)</div>'}</div>
-   <div class="frow"><input id="addm_${i}" placeholder="模型名,手动添加">
-    <button class="sec fx" onclick="const v=$('addm_${i}').value.trim();if(v){(CFG.channels[${i}].models=CFG.channels[${i}].models||[]).push(v);drawCh();}">添加</button>
-    <button class="sec fx" onclick="fetchModels(${i})">从上游获取</button></div>`;
+  const open=!!CH_OPEN[c.id];
+  const head=`<div class="frow" style="cursor:pointer" onclick="CH_OPEN['${esc(c.id)}']=!CH_OPEN['${esc(c.id)}'];drawCh()">
+   <b>${open?'▾':'▸'} ${esc(c.id)}</b>
+   <span class="hint">${esc(c.name||'')} · ${esc(c.type||'openai')} · ${(c.models||[]).length} 个模型</span>
+   <span style="flex:1"></span>
+   <button class="warn fx" onclick="event.stopPropagation();if(confirm('删除渠道 ${esc(c.id)}?')){CFG.channels.splice(${i},1);drawCh();}">删除渠道</button></div>`;
+  let body='';
+  if(open){
+   const models=(c.models||[]).map((m,j)=>`
+    <div class="mitem"><span>${esc(m)}</span><span class="st" id="mst_${i}_${j}"></span>
+     ${c.type=='anthropic'?(m.includes('[1m]')
+      ?`<label class="fx hint" style="font-size:12px" title="模型名自带[1m],恒开"><input type="checkbox" checked disabled> 1m</label>`
+      :`<label class="fx" style="font-size:12px" title="为该模型附带 1M 上下文 beta 头"><input type="checkbox" ${(c.ctx1m||{})[m]?'checked':''} onchange="tog1m(${i},${j},this)"> 1m</label>`):''}
+     <button class="sec fx" onclick="testModel(${i},${j})">测试</button>
+     <button class="warn fx" onclick="CFG.channels[${i}].models.splice(${j},1);drawCh()">删</button></div>`).join('');
+   body=`<div class="frow">
+     <span class="lab">id</span><input style="flex:0 1 110px" value="${esc(c.id)}" onchange="CFG.channels[${i}].id=this.value">
+     <span class="lab">名称</span><input style="flex:0 1 140px" value="${esc(c.name||'')}" onchange="CFG.channels[${i}].name=this.value">
+     <span class="lab">type</span><select class="fx" onchange="CFG.channels[${i}].type=this.value;drawCh()">
+      ${['openai','anthropic','gemini'].map(t=>`<option ${c.type==t?'selected':''}>${t}</option>`).join('')}</select>
+     ${c.type=='anthropic'?`<label class="fx" style="font-size:12px"><input type="checkbox" ${c.cc_disguise!==false?'checked':''}
+      onchange="CFG.channels[${i}].cc_disguise=this.checked"> 伪装Claude Code</label>`:''}</div>
+    <div class="frow"><span class="lab" style="width:64px">base_url</span><input value="${esc(c.base_url||'')}" onchange="CFG.channels[${i}].base_url=this.value"></div>
+    <div class="frow"><span class="lab" style="width:64px">api_key</span><input type="password" value="${esc(c.api_key||'')}" onchange="CFG.channels[${i}].api_key=this.value"></div>
+    <div class="lab">模型列表</div>
+    <div class="mlist">${models||'<div class="mitem hint">(空)</div>'}</div>
+    <div class="frow"><input id="addm_${i}" placeholder="模型名,手动添加">
+     <button class="sec fx" onclick="const v=$('addm_${i}').value.trim();if(v){(CFG.channels[${i}].models=CFG.channels[${i}].models||[]).push(v);drawCh();}">添加</button>
+     <button class="sec fx" onclick="fetchModels(${i})">从上游获取</button></div>`;
+  }
+  d.innerHTML=head+body;
   B.appendChild(d);});}
-function addCh(){CFG.channels.push({id:'ch'+(CFG.channels.length+1),name:'',type:'openai',base_url:'',api_key:'',models:[]});drawCh();}
+function addCh(){const id='ch'+(CFG.channels.length+1);
+ CFG.channels.push({id,name:'',type:'openai',base_url:'',api_key:'',models:[]});
+ CH_OPEN[id]=true;drawCh();}
 function tog1m(i,j,el){const c=CFG.channels[i];const m=c.models[j];c.ctx1m=c.ctx1m||{};
  if(el.checked)c.ctx1m[m]=true;else delete c.ctx1m[m];}
 async function fetchModels(i){
@@ -309,25 +444,31 @@ function drawPr(){
  CFG.prompts.forEach((p,i)=>{
   const d=document.createElement('div');d.className='pbox';
   const open=!!PR_OPEN[p.id];
-  const reps=(p.replacements||[]).map(r=>JSON.stringify(r)).join('\n');
   let head=`<div class="frow" style="cursor:pointer" onclick="PR_OPEN['${esc(p.id)}']=!PR_OPEN['${esc(p.id)}'];drawPr()">
    <b>${open?'▾':'▸'} ${esc(p.id)}</b><span class="hint">${esc(p.name||'')}</span><span style="flex:1"></span>
+   <button class="sec fx" title="从风月平台游戏卡 JSON 导入 pre_prompt 与世界书" onclick="event.stopPropagation();importCard(${i})">导入</button>
+   <button class="sec fx" title="导出为风月平台游戏卡 JSON(非消息体字段留空)" onclick="event.stopPropagation();exportCard(${i})">导出</button>
    <button class="warn fx" onclick="event.stopPropagation();if(confirm('删除档案 ${esc(p.id)}?')){CFG.prompts.splice(${i},1);drawPr();}">删除</button></div>`;
   let body='';
   if(open){
+   const reprows=(p.replacements||[]).map((r,k)=>`<div class="frow reprow">
+    <textarea rows="1" placeholder="查找文本(在拼装完的 System 里整体匹配)" onchange="CFG.prompts[${i}].replacements[${k}][0]=this.value">${esc(r[0]||'')}</textarea>
+    <span class="fx">→</span>
+    <textarea rows="1" placeholder="替换为(留空 = 删除该段)" onchange="CFG.prompts[${i}].replacements[${k}][1]=this.value">${esc(r[1]||'')}</textarea>
+    <button class="warn fx" onclick="CFG.prompts[${i}].replacements.splice(${k},1);drawPr()">删</button></div>`).join('');
    body=`<div class="frow">
    <span class="lab">id</span><input style="flex:0 1 120px" value="${esc(p.id)}" onchange="CFG.prompts[${i}].id=this.value">
    <span class="lab">名称</span><input style="flex:0 1 160px" value="${esc(p.name||'')}" onchange="CFG.prompts[${i}].name=this.value">
    <span class="lab">扫描深度</span><input style="flex:0 1 56px" value="${p.scan_depth||10}" onchange="CFG.prompts[${i}].scan_depth=parseInt(this.value)||10"></div>
-   ${['base_prompt_file','worldbook_file','persona_file'].map(k=>`
+   ${['base_prompt_file','worldbook_file'].map(k=>`
     <div class="frow"><span class="lab" style="width:130px">${k}</span>
     <input value="${esc(p[k]||'')}" onchange="CFG.prompts[${i}].${k}=this.value">
     <button class="sec fx" onclick="editFile(CFG.prompts[${i}].${k})">编辑</button></div>`).join('')}
-   <div style="margin:3px 0"><span class="lab">extra_system(追加到 System 末尾)</span>
-    <textarea onchange="CFG.prompts[${i}].extra_system=this.value">${esc(p.extra_system||'')}</textarea></div>
-   <div><span class="lab">替换规则 —— 拼装完 System 后,把「查找」文字整体替换为「替换」文字。用于不改源文件就做变体:删掉某段协议、改一处措辞、A/B 消融等。每行一条 JSON,依序执行。<br>
-    例:<code>["## 二、人格内核","## 二、性格概述"]</code>(把小节标题换掉)· <code>["&lt;节奏协议&gt;",""]</code>(删除该标记)</span>
-    <textarea style="font-family:Consolas,monospace" onchange="try{CFG.prompts[${i}].replacements=this.value.split('\\n').filter(x=>x.trim()).map(x=>JSON.parse(x))}catch(e){alert('JSON 有误:'+e)}">${esc(reps)}</textarea></div>
+   <div style="margin:3px 0"><span class="lab">自定义提示词(以[用户自定义提示词]标签拼入 System)</span>
+    <textarea placeholder="此处输入自定义提示词, 可用于填写预设人设/额外规则等内容" onchange="CFG.prompts[${i}].persona=this.value">${esc(p.persona||'')}</textarea></div>
+   <div style="margin:6px 0 2px"><span class="lab">替换规则 —— 拼装完 System 后依序执行:左框文本被整体替换为右框文本(右框留空即删除)。不改源文件即可做删协议、改措辞、A/B 消融等变体。</span></div>
+   ${reprows}
+   <div class="frow"><button class="sec fx" onclick="(CFG.prompts[${i}].replacements=CFG.prompts[${i}].replacements||[]).push(['','']);drawPr()">+ 添加规则</button></div>
    <div class="frow" style="margin-top:6px">
     <span class="lab fx">预览用模拟消息</span>
     <input id="pv_in_${i}" placeholder="模拟最近一条玩家消息,用于触发世界书关键词(如:Jill Dana)">
@@ -337,6 +478,32 @@ function drawPr(){
   }
   d.innerHTML=head+body;
   B.appendChild(d);});}
+/* ---------- 风月平台游戏卡 JSON 导入/导出 ---------- */
+const CARD_TPL={"name":"","description":"","language":"zh-Hans","summary":"","world_book":[],"cg_book":[],"pre_text":"","post_text":"","is_anonymous":false,"banned_words":[],"pre_prompt":"","cover":null,"cover_tiny":"","opening_statement":"","suggested_questions":[],"suggested_questions_after_answer":{"enabled":true},"bg_image":"","bg_mobile":"","category":0,"builtInCss":"","mod_permission":4,"shortcut_commands":[],"is_available_not_public":true,"preset_type":1,"preset_chats":[],"tags":[],"type":1,"bgm":{"tracks":[],"autoplay":true},"default_sent_message_count":4};
+function importCard(i){
+ const inp=document.createElement('input');inp.type='file';inp.accept='.json,application/json';
+ inp.onchange=async()=>{
+  const f=inp.files[0];if(!f)return;
+  let data;try{data=JSON.parse(await f.text());}catch(e){return alert('JSON 解析失败: '+e);}
+  const p=CFG.prompts[i];const base=data.pre_prompt||'';const wb=data.world_book||[];
+  if(!base&&!wb.length)return alert('该文件里没有 pre_prompt 或 world_book 字段');
+  if(base){const fp=`assets/import_${p.id}_prompt.md`;
+   await post('/api/file',{path:fp,content:base});p.base_prompt_file=fp;}
+  if(wb.length){const fp=`assets/import_${p.id}_worldbook.json`;
+   await post('/api/file',{path:fp,content:JSON.stringify({world_book:wb},null,1)});p.worldbook_file=fp;}
+  if(!p.name&&data.name)p.name=data.name;
+  await post('/api/config',CFG);drawPr();
+  alert(`已导入:pre_prompt ${base.length} 字符,世界书 ${wb.length} 条(已写入 assets/ 并保存配置)`);};
+ inp.click();}
+async function exportCard(i){
+ const p=CFG.prompts[i];
+ let base='';if(p.base_prompt_file){const r=await (await fetch('/api/file?path='+encodeURIComponent(p.base_prompt_file))).json();base=r.content||'';}
+ let wb=[];if(p.worldbook_file){const r=await (await fetch('/api/file?path='+encodeURIComponent(p.worldbook_file))).json();
+  try{wb=(JSON.parse(r.content)||{}).world_book||[];}catch(e){}}
+ const card={...CARD_TPL,name:p.name||p.id,pre_prompt:base,world_book:wb};
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(card,null,1)],{type:'application/json'}));
+ a.download=(p.name||p.id)+'.json';a.click();URL.revokeObjectURL(a.href);}
 async function previewPr(i){
  const r=await post('/api/preview',{prompt:CFG.prompts[i],sample:$('pv_in_'+i).value});
  const out=$('pv_out_'+i),n=$('pv_n_'+i);

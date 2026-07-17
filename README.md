@@ -22,14 +22,17 @@ RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话
 
 ## 特性
 
-- **三协议渠道**:OpenAI 兼容 `/chat/completions`、Claude 原生 `/v1/messages`、Gemini 原生 `generateContent`;端点/密钥逐渠道自定义,支持第三方中转。
+- **三协议渠道**:OpenAI 兼容 `/chat/completions`、Claude 原生 `/v1/messages`、Gemini 原生 `streamGenerateContent`(自动兼容仅实现 SSE 路由的中转);端点/密钥逐渠道自定义,支持第三方中转。
+- **配置方案**:多套完整配置(渠道/提示词/卡片 = 一张游戏卡)命名保存,顶栏一键切换;各方案对话历史相互隔离,切换时自动保存;支持新建/另存/重命名/删除,以及导出为独立 JSON 文件与导入。
 - **流式输出**(默认开,可按卡片关闭),支持思维预算(自动映射 `reasoning_effort` / `thinking.budget_tokens` / `thinkingConfig.thinkingBudget`)。
+- **消息体验**:双边消息 markdown 渲染;每条消息一键复制原文;AI 消息显示消耗 token 与耗时,点击弹出明细(输入/输出/思考 token、总耗时、首字延迟)——token 优先取上游 usage 统计,缺失时本地估算并标注。
 - **世界书触发模拟**:`.+` 常驻条目每轮注入,其余条目按关键词扫描最近 N 条消息命中才注入——复现常见角色卡平台的行为。
-- **提示词档案 + 替换规则**:框架文件 + 世界书 + 用户角色拼装成 System;替换规则对拼装结果做依序查找替换,不改源文件即可做 A/B 消融、删协议、改措辞等变体;带拼装预览。
+- **提示词档案 + 替换规则**:框架文件 + 世界书 + 直填的自定义提示词(人设/额外规则)拼装成 System;替换规则逐条「查找 → 替换」编辑,依序作用于拼装结果,不改源文件即可做 A/B 消融、删协议、改措辞等变体;带拼装预览。
+- **游戏卡 JSON 导入/导出**:提示词档案可直接从风月平台格式的游戏卡 JSON 提取 `pre_prompt` 与世界书,也可按模板骨架导出(非消息体字段留空)。
 - **可视化配置**:渠道(含逐模型连通性测试)、提示词、卡片布局全部在页面「设置」里完成;卡片增删、换渠道/模型/提示词直接在卡片上操作。
 - **导出评审**:每会话一个 Markdown(逐轮带评注槽 + AI 行数统计)+ `scores.csv` 评分表。
-- **Claude Code 伪装**(可选):anthropic 渠道可携带 Claude Code 客户端特征头,兼容仅放行 Claude Code 流量的中转;`sk-ant-oat` OAuth token 自动切换 Bearer 授权。
-- 日间/夜间主题,会话状态落盘,本地日志(`logs/`)。
+- **Claude Code 伪装与 1M 上下文**(可选):anthropic 渠道可携带 Claude Code 客户端特征头,兼容仅放行 Claude Code 流量的中转;`sk-ant-oat` OAuth token 自动切换 Bearer 授权;模型列表中逐模型勾选 1M 上下文(附带 `context-1m-2025-08-07` beta 头,模型名含 `[1m]` 时恒开)。
+- 日间/夜间主题,会话状态落盘,本地日志(`logs/`),发送失败的错误与重试信息保留在卡片上便于排查。
 
 ## 快速开始
 
@@ -48,13 +51,15 @@ python rp_arena.py        # 首次运行自动从 config.example.json 生成 con
 
 ## 配置说明
 
-`config.json` 三大块(全部可在页面里编辑):
+`config.json` 为当前活动方案,三大块(全部可在页面里编辑);命名方案的快照存于 `configs/<方案名>.json`:
 
 | 块 | 字段 |
 |---|---|
-| `channels` | `id` `type`(openai/anthropic/gemini) `base_url` `api_key` `models[]` `cc_disguise`(仅 anthropic) |
-| `prompts` | `id` `base_prompt_file` `worldbook_file` `persona_file` `extra_system` `scan_depth` `replacements[["查找","替换"],...]` |
+| `channels` | `id` `type`(openai/anthropic/gemini) `base_url` `api_key` `models[]` `cc_disguise` `ctx1m{模型名:true}`(后两项仅 anthropic) |
+| `prompts` | `id` `base_prompt_file` `worldbook_file` `persona`(直填自定义提示词) `scan_depth` `replacements[["查找","替换"],...]` |
 | `sessions` | `id` `channel` `model` `prompt` `params{temperature,max_tokens,stream,thinking_mode,thinking_budget}` |
+
+顶层 `profile` 字段记录当前方案名,对话历史存于 `state/<方案名>/`。
 
 世界书 JSON 格式见 `samples/sample_worldbook.json` 内注释,兼容常见「世界书模板」导入格式。
 
@@ -65,12 +70,13 @@ rp_arena.py            # 服务端(单文件 Flask)
 ui.html                # 前端(单文件,无构建)
 config.example.json    # 配置模板
 samples/               # 最小示例提示词
-state/                 # 会话历史(gitignore)
+configs/               # 命名配置方案快照(gitignore,含密钥)
+state/                 # 会话历史,按方案分目录(gitignore)
 exports/               # 导出结果(gitignore)
 logs/                  # 运行日志(gitignore)
 ```
 
 ## 注意
 
-- 仅监听 `127.0.0.1`,面向本机使用;`config.json` 含密钥,已在 `.gitignore` 中排除,请勿提交。
+- 仅监听 `127.0.0.1`,面向本机使用;`config.json` 与 `configs/` 方案快照均含密钥,已在 `.gitignore` 中排除,请勿提交;「导出所选」得到的方案文件同样含密钥,请勿外传。
 - 各家第三方中转对参数支持不一(如 `reasoning_effort`),报错信息会原样透传到卡片和日志里。

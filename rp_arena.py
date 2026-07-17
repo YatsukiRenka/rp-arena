@@ -25,9 +25,11 @@ CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'config.json
 STATE_DIR = os.path.join(HERE, 'state')
 EXPORT_DIR = os.path.join(HERE, 'exports')
 LOG_DIR = os.path.join(HERE, 'logs')
+PROF_DIR = os.path.join(HERE, 'configs')   # 命名的整套配置方案(游戏卡)快照
 os.makedirs(STATE_DIR, exist_ok=True)
 os.makedirs(EXPORT_DIR, exist_ok=True)
 os.makedirs(LOG_DIR, exist_ok=True)
+os.makedirs(PROF_DIR, exist_ok=True)
 
 LOG = logging.getLogger('rp_arena')
 LOG.setLevel(logging.INFO)
@@ -100,10 +102,10 @@ def build_system(prompt_cfg, messages):
                 inject.append(e['value'])
         if inject:
             parts.append('[世界书注入条目]\n' + '\n\n'.join(inject))
-    persona = read_asset(prompt_cfg.get('persona_file'))
+    persona = prompt_cfg.get('persona') or read_asset(prompt_cfg.get('persona_file'))
     if persona:
         parts.append('[用户自定义提示词]\n' + persona)
-    if prompt_cfg.get('extra_system'):
+    if prompt_cfg.get('extra_system'):  # 旧字段,兼容保留(界面已并入自定义提示词)
         parts.append(prompt_cfg['extra_system'])
     system = '\n\n'.join(parts)
     for pair in prompt_cfg.get('replacements', []):
@@ -124,7 +126,13 @@ def think_of(params):
         return mode, THINK_BUDGETS[mode]
     return 'off', 0
 
-# ---------- 三协议调用(统一产出文本增量迭代器) ----------
+# ---------- 三协议调用(统一产出文本增量迭代器;末尾可产出 {'usage':...} 统计) ----------
+
+def _usage(i, o, think=None):
+    d = {'in': int(i or 0), 'out': int(o or 0)}
+    if think:
+        d['think'] = int(think)
+    return d
 
 def sse_lines(resp):
     for raw in resp.iter_lines(decode_unicode=False):
@@ -158,22 +166,35 @@ def call_openai(ch, model, params, system, messages, stream):
         if r.status_code != 200:
             raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
         def gen():
+            usage = None
             for d in sse_lines(r):
+                u = d.get('usage')
+                if u:
+                    usage = _usage(u.get('prompt_tokens'), u.get('completion_tokens'),
+                                   (u.get('completion_tokens_details') or {}).get('reasoning_tokens'))
                 try:
                     delta = d['choices'][0]['delta'].get('content')
                 except (KeyError, IndexError):
                     delta = None
                 if delta:
                     yield delta
+            if usage:
+                yield {'usage': usage}
         return gen()
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
         raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
-    msg = r.json()['choices'][0].get('message', {})
+    j = r.json()
+    msg = j['choices'][0].get('message', {})
     content = msg.get('content') or ''
     if not content and msg.get('reasoning_content'):
         raise RuntimeError('上游只返回了思维内容没有正文(content 为空),请调大 max_tokens 或降低思维预算')
-    return iter([content])
+    out = [content]
+    u = j.get('usage')
+    if u:
+        out.append({'usage': _usage(u.get('prompt_tokens'), u.get('completion_tokens'),
+                                    (u.get('completion_tokens_details') or {}).get('reasoning_tokens'))})
+    return iter(out)
 
 def call_anthropic(ch, model, params, system, messages, stream):
     url = ch['base_url'].rstrip('/') + '/v1/messages'
@@ -211,15 +232,27 @@ def call_anthropic(ch, model, params, system, messages, stream):
         if r.status_code != 200:
             raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
         def gen():
+            uin = uout = 0
             for d in sse_lines(r):
-                if d.get('type') == 'content_block_delta' and d['delta'].get('type') == 'text_delta':
+                if d.get('type') == 'message_start':
+                    uin = (d.get('message', {}).get('usage') or {}).get('input_tokens', 0)
+                elif d.get('type') == 'message_delta':
+                    uout = (d.get('usage') or {}).get('output_tokens', uout)
+                elif d.get('type') == 'content_block_delta' and d['delta'].get('type') == 'text_delta':
                     yield d['delta']['text']
+            if uin or uout:
+                yield {'usage': _usage(uin, uout)}
         return gen()
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
         raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
-    blocks = r.json().get('content', [])
-    return iter(['\n'.join(b.get('text', '') for b in blocks if b.get('type') == 'text')])
+    j = r.json()
+    blocks = j.get('content', [])
+    out = ['\n'.join(b.get('text', '') for b in blocks if b.get('type') == 'text')]
+    u = j.get('usage')
+    if u:
+        out.append({'usage': _usage(u.get('input_tokens'), u.get('output_tokens'))})
+    return iter(out)
 
 def call_gemini(ch, model, params, system, messages, stream):
     # 统一走 SSE 路由:官方两种形式都支持,部分中转只实现 alt=sse 这一条;
@@ -245,16 +278,32 @@ def call_gemini(ch, model, params, system, messages, stream):
     if r.status_code != 200:
         raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
     def g():
+        usage = None
         for d in sse_lines(r):
+            um = d.get('usageMetadata')
+            if um:
+                usage = _usage(um.get('promptTokenCount'), um.get('candidatesTokenCount'),
+                               um.get('thoughtsTokenCount'))
             try:
                 for p in d['candidates'][0]['content']['parts']:
                     if p.get('text') and not p.get('thought'):
                         yield p['text']
             except (KeyError, IndexError):
                 pass
+        if usage:
+            yield {'usage': usage}
     if stream:
         return g()
-    return iter([''.join(g())])
+    chunks, meta = [], None
+    for c in g():
+        if isinstance(c, dict):
+            meta = c
+        else:
+            chunks.append(c)
+    out = [''.join(chunks)]
+    if meta:
+        out.append(meta)
+    return iter(out)
 
 CALLERS = {'openai': call_openai, 'anthropic': call_anthropic, 'gemini': call_gemini}
 
@@ -293,10 +342,40 @@ def list_models(ch):
     LOG.warning(f"list_models ch={ch['id']} err={' | '.join(errs)}")
     return {'error': ' | '.join(errs)[:300]}
 
-# ---------- 会话状态 ----------
+# ---------- 配置方案(游戏卡)----------
+
+def safe_name(n):
+    return re.sub(r'[\\/:*?"<>|\s]+', '_', (n or '').strip())[:40] or 'default'
+
+def cur_profile(cfg=None):
+    try:
+        return safe_name((cfg or load_cfg()).get('profile', 'default'))
+    except Exception:
+        return 'default'
+
+def prof_path(name):
+    return os.path.join(PROF_DIR, safe_name(name) + '.json')
+
+def snapshot(cfg):
+    """把当前配置落盘为其所属方案的快照。"""
+    json.dump(cfg, open(prof_path(cur_profile(cfg)), 'w', encoding='utf-8'),
+              ensure_ascii=False, indent=1)
+
+def migrate_flat_state():
+    """旧版平铺在 state/ 下的会话文件,迁入当前方案子目录。"""
+    d = os.path.join(STATE_DIR, cur_profile())
+    for f in os.listdir(STATE_DIR):
+        fp = os.path.join(STATE_DIR, f)
+        if f.endswith('.json') and os.path.isfile(fp):
+            os.makedirs(d, exist_ok=True)
+            os.replace(fp, os.path.join(d, f))
+
+# ---------- 会话状态(按方案分目录,方案间互不串台) ----------
 
 def s_path(sid):
-    return os.path.join(STATE_DIR, f'{sid}.json')
+    d = os.path.join(STATE_DIR, cur_profile())
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f'{sid}.json')
 
 def load_state(sid):
     if os.path.exists(s_path(sid)):
@@ -321,6 +400,77 @@ def api_config_set():
     save_cfg(cfg)
     return jsonify({'ok': True})
 
+@app.get('/api/profiles')
+def api_profiles():
+    cur = cur_profile()
+    names = sorted(f[:-5] for f in os.listdir(PROF_DIR) if f.endswith('.json'))
+    if cur not in names:
+        names.insert(0, cur)
+    return jsonify({'current': cur, 'list': names})
+
+@app.post('/api/profiles')
+def api_profiles_act():
+    d = request.get_json()
+    act, name = d.get('action'), safe_name(d.get('name'))
+    cfg = load_cfg()
+    cur = cur_profile(cfg)
+    if act == 'save':      # 当前配置另存为 name 并切换过去
+        cfg['profile'] = name
+        save_cfg(cfg)
+        snapshot(cfg)
+        LOG.info(f'profile save-as {name}')
+        return jsonify({'ok': True})
+    if act == 'new':       # 新建:沿用渠道,清空提示词与卡片
+        snapshot(cfg)
+        new = {'profile': name, 'port': cfg.get('port', 7860), 'ui': cfg.get('ui', {}),
+               'channels': cfg.get('channels', []), 'prompts': [], 'sessions': []}
+        save_cfg(new)
+        snapshot(new)
+        LOG.info(f'profile new {name}')
+        return jsonify({'ok': True})
+    if act == 'load':
+        if name == cur:
+            return jsonify({'ok': True})
+        p = prof_path(name)
+        if not os.path.exists(p):
+            return jsonify({'ok': False, 'error': f'方案 {name} 不存在'})
+        snapshot(cfg)  # 切走前自动保存当前方案
+        new = json.load(open(p, encoding='utf-8'))
+        new['profile'] = name
+        save_cfg(new)
+        LOG.info(f'profile load {name}')
+        return jsonify({'ok': True})
+    if act == 'del':
+        if name == cur:
+            return jsonify({'ok': False, 'error': '不能删除当前使用中的方案,先切换到其他方案'})
+        p = prof_path(name)
+        if os.path.exists(p):
+            os.remove(p)
+        LOG.info(f'profile del {name}(state/{name}/ 会话历史保留,如需请手动清理)')
+        return jsonify({'ok': True})
+    if act == 'rename':    # old -> name,配置快照与会话历史目录一并迁移
+        old = safe_name(d.get('old'))
+        if old != cur and not os.path.exists(prof_path(old)):
+            return jsonify({'ok': False, 'error': f'方案 {old} 不存在'})
+        if name == old:
+            return jsonify({'ok': True})
+        if name == cur or os.path.exists(prof_path(name)):
+            return jsonify({'ok': False, 'error': f'方案 {name} 已存在'})
+        pc = json.load(open(prof_path(old), encoding='utf-8')) if os.path.exists(prof_path(old)) else dict(cfg)
+        pc['profile'] = name
+        json.dump(pc, open(prof_path(name), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        if os.path.exists(prof_path(old)):
+            os.remove(prof_path(old))
+        sd_old, sd_new = os.path.join(STATE_DIR, old), os.path.join(STATE_DIR, name)
+        if os.path.isdir(sd_old) and not os.path.exists(sd_new):
+            os.replace(sd_old, sd_new)
+        if old == cur:
+            cfg['profile'] = name
+            save_cfg(cfg)
+        LOG.info(f'profile rename {old} -> {name}')
+        return jsonify({'ok': True})
+    return jsonify({'ok': False, 'error': 'unknown action'})
+
 @app.get('/api/models')
 def api_models():
     cfg = load_cfg()
@@ -336,7 +486,7 @@ def api_test_model():
     try:
         it = CALLERS[ch.get('type', 'openai')](ch, d['model'], {'max_tokens': 256},
                                                'You are a test.', [{'role': 'user', 'content': 'ping,回复pong即可'}], False)
-        text = strip_think(''.join(it))
+        text = strip_think(''.join(c for c in it if isinstance(c, str)))
         latency = round(time.time() - t0, 1)
         LOG.info(f"test_model ch={d['channel']} model={d['model']} ok={bool(text)} {latency}s reply={text[:60]!r}")
         if not text:
@@ -391,15 +541,21 @@ def api_sessions():
 def api_send():
     d = request.get_json()
     sid, text = d['id'], d['text'].strip()
-    cfg = load_cfg()
-    s = by_id(cfg['sessions'], sid)
-    ch = by_id(cfg['channels'], s['channel'])
-    pr = by_id(cfg['prompts'], s['prompt'])
-    params = s.get('params', {})
-    stream = params.get('stream', True)
 
     def ev(obj):
         return 'data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n'
+
+    try:
+        cfg = load_cfg()
+        s = by_id(cfg['sessions'], sid)
+        ch = by_id(cfg['channels'], s['channel'])
+        pr = by_id(cfg['prompts'], s['prompt'])
+    except KeyError as e:  # 渠道/提示词被改名或删除后,卡片引用悬空
+        LOG.error(f'send sid={sid} 配置引用失效: {e}')
+        return Response(ev({'t': 'e', 'error': f'配置引用失效:找不到 {e},请在卡片上重新选择渠道/提示词'}),
+                        mimetype='text/event-stream')
+    params = s.get('params', {})
+    stream = params.get('stream', True)
 
     def generate():
         if not text:
@@ -413,11 +569,17 @@ def api_send():
             st = load_state(sid)
             msgs = st['messages'] + [{'role': 'user', 'content': text}]
             system = build_system(pr, msgs)
-            acc, err = '', None
+            api_msgs = [{'role': m['role'], 'content': m['content']} for m in msgs]  # 去掉 meta 等私有字段再外发
+            acc, err, usage, first_ms = '', None, None, None
             for attempt in range(3):
                 try:
                     acc = ''
-                    for chunk in CALLERS[ch.get('type', 'openai')](ch, s['model'], params, system, msgs, stream):
+                    for chunk in CALLERS[ch.get('type', 'openai')](ch, s['model'], params, system, api_msgs, stream):
+                        if isinstance(chunk, dict):  # 调用器末尾透传的 usage 统计
+                            usage = chunk.get('usage') or usage
+                            continue
+                        if first_ms is None:
+                            first_ms = round((time.time() - t0) * 1000)
                         acc += chunk
                         yield ev({'t': 'd', 'text': chunk})
                     err = None
@@ -432,9 +594,12 @@ def api_send():
                 LOG.error(f'send sid={sid} FAILED err={err or "空回复"}')
                 yield ev({'t': 'e', 'error': err or '空回复'})
                 return
-            st['messages'] = msgs + [{'role': 'assistant', 'content': acc}]
+            meta = {'ms': round((time.time() - t0) * 1000), 'first_ms': first_ms}
+            if usage:
+                meta['usage'] = usage
+            st['messages'] = msgs + [{'role': 'assistant', 'content': acc, 'meta': meta}]
             save_state(sid, st)
-            LOG.info(f'send sid={sid} done {round(time.time() - t0, 1)}s out={len(acc)}ch')
+            LOG.info(f'send sid={sid} done {round(time.time() - t0, 1)}s out={len(acc)}ch usage={usage}')
             yield ev({'t': 'done'})
 
     return Response(generate(), mimetype='text/event-stream',
@@ -492,4 +657,5 @@ if __name__ == '__main__':
             save_cfg(json.load(open(example, encoding='utf-8')))
             print(f'未找到 {CFG_PATH},已从 config.example.json 复制,请在设置页填入 key')
     cfg = load_cfg()
+    migrate_flat_state()
     app.run(host='127.0.0.1', port=int(cfg.get('port', 7860)), threaded=True)

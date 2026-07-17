@@ -43,25 +43,23 @@
    "name": "示例档案",
    "base_prompt_file": "samples/sample_base_prompt.md",
    "worldbook_file": "samples/sample_worldbook.json",
-   "persona_file": "samples/sample_persona.md",
-   "extra_system": "玩家扮演的角色见[用户自定义提示词];其余人物均为 NPC,由你扮演。",
    "scan_depth": 10,
-   "replacements": []
+   "replacements": [],
+   "persona": "(示例)玩家扮演的角色:阿灵,一名四处游历的旅人。其余人物均为 NPC,由你扮演。也可在此追加任何额外规则。"
   },
   {
    "id": "sample_ablation",
    "name": "示例:消融变体(替换规则演示)",
    "base_prompt_file": "samples/sample_base_prompt.md",
    "worldbook_file": "samples/sample_worldbook.json",
-   "persona_file": "samples/sample_persona.md",
-   "extra_system": "玩家扮演的角色见[用户自定义提示词];其余人物均为 NPC,由你扮演。",
    "scan_depth": 10,
    "replacements": [
     [
      "## 人格内核(不可违背;表达随关系深度有层次松动)",
      "## 性格概述"
     ]
-   ]
+   ],
+   "persona": "(示例)玩家扮演的角色:阿灵,一名四处游历的旅人。其余人物均为 NPC,由你扮演。也可在此追加任何额外规则。"
   }
  ],
  "sessions": [
