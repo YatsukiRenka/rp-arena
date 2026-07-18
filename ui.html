@@ -1,4 +1,6 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Copyright (C) 2026 Yatsuki Renka -->
 <html><head><meta charset="utf-8"><title>RP Arena</title><style>
 *{box-sizing:border-box}
 :root{--bg:#111;--panel:#1b1b1b;--border:#333;--border2:#2a2a2a;--fg:#ddd;--muted:#888;
@@ -44,7 +46,7 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 #addcard:hover{color:var(--accent);border-color:var(--accent)}
 .overlay{display:none;position:fixed;inset:0;background:var(--overlay);z-index:10;overflow-y:auto}
 .panel{background:var(--panel);max-width:1050px;margin:30px auto;border-radius:10px;padding:16px;border:1px solid var(--border)}
-.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs{display:flex;gap:8px;margin-bottom:12px;align-items:center;flex-wrap:wrap}
 .tab{padding:6px 14px;background:var(--input-bd);border-radius:6px;cursor:pointer}.tab.on{background:var(--accent);color:var(--accent-fg)}
 .pbox,.chbox{border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:10px}
 .lab{color:var(--lab);font-size:12px}
@@ -64,6 +66,18 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 #fpanel{max-width:900px;display:flex;flex-direction:column;gap:8px}
 #ftext{height:60vh;font-family:Consolas,monospace;font-size:13px}
 .hint{color:var(--muted);font-size:12px}
+.statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:12px 0}
+.statbox{border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--input-bg)}
+.statbox .n{font-size:24px;font-weight:700;margin-top:5px}.statbox .sub{color:var(--muted);font-size:11px;margin-top:3px}
+.tablewrap{overflow-x:auto;border:1px solid var(--border);border-radius:8px;margin-top:10px}
+.utable{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
+.utable th,.utable td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border2)}
+.utable th{color:var(--lab);background:var(--input-bg)}.utable tr:last-child td{border-bottom:0}
+.utable .err{color:var(--err)}
+.aboutcard{max-width:720px;border:1px solid var(--border);border-radius:10px;padding:18px;background:var(--input-bg)}
+.aboutcard h2{margin:0 0 5px}.aboutgrid{display:grid;grid-template-columns:120px 1fr;gap:8px 12px;margin:16px 0}
+.aboutgrid .k{color:var(--lab)}.notice{border-left:3px solid var(--accent);padding:8px 10px;background:var(--panel);font-size:13px}
+.aboutlinks{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}.aboutlinks a,.aboutgrid a{color:var(--accent)}
 </style></head><body>
 <header><b>RP Arena</b>
 <select id="profSel" title="配置方案(切换时当前方案自动保存)" style="max-width:150px;font-size:13px" onchange="profAct('load',this.value)"></select>
@@ -83,6 +97,8 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
  <div class="tab on" data-t="ge" onclick="tab('ge')">通用</div>
  <div class="tab" data-t="ch" onclick="tab('ch')">渠道</div>
  <div class="tab" data-t="pr" onclick="tab('pr')">提示词</div>
+ <div class="tab" data-t="us" onclick="tab('us')">用量统计</div>
+ <div class="tab" data-t="ab" onclick="tab('ab')">关于</div>
  <span style="flex:1"></span>
  <button onclick="saveCfg()">保存配置</button>
  <button class="sec" onclick="closeSettings()">关闭</button>
@@ -94,7 +110,10 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
   <option value="4">4</option><option value="5">5</option><option value="6">6</option></select></div>
  <div class="mrow"><span>卡片高度(px)</span><input id="ge_h" type="number" step="20"
   onchange="CFG.ui=CFG.ui||{};CFG.ui.card_height=parseInt(this.value)||540"></div>
- <p class="hint">保存后生效。主题(日间/夜间)用右上角按钮切换,记在浏览器本地。</p>
+ <div class="mrow"><span>日志等级</span><select id="ge_log" onchange="CFG.log_level=this.value">
+  <option value="DEBUG">Debug</option><option value="INFO">Info</option>
+  <option value="WARNING">Warning</option><option value="ERROR">Error</option></select></div>
+ <p class="hint">布局保存后生效;日志等级保存后立即生效,控制应用文件日志与开发服务器请求日志的最低等级。应用日志写入 logs/ 下的轮转文件。主题(日间/夜间)用右上角按钮切换,记在浏览器本地。</p>
  <hr style="border:0;border-top:1px solid var(--border)">
  <div class="mrow"><span>配置方案</span><select id="pm_sel"></select>
   <button class="sec" onclick="profAct('load',$('pm_sel').value)">切换</button>
@@ -118,6 +137,43 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
  <div id="prBox"></div>
  <button class="sec" onclick="addPr()">+ 添加提示词档案</button>
 </div>
+<div id="t_us" style="display:none">
+ <div class="frow"><b>当前方案用量</b><span class="hint" id="us_profile"></span><span style="flex:1"></span>
+  <button class="sec" onclick="loadUsage()">刷新</button></div>
+ <div class="statgrid">
+  <div class="statbox"><div class="lab">AI 回复</div><div class="n" id="us_replies">—</div><div class="sub">当前方案已落盘</div></div>
+  <div class="statbox"><div class="lab">上游统计 tokens</div><div class="n" id="us_known">—</div><div class="sub" id="us_known_sub">输入 + 输出 + 思考</div></div>
+  <div class="statbox"><div class="lab">本地输出估算</div><div class="n" id="us_est">—</div><div class="sub">仅统计缺少 usage 的回复</div></div>
+  <div class="statbox"><div class="lab">Usage 覆盖率</div><div class="n" id="us_coverage">—</div><div class="sub">返回精确 usage 的回复占比</div></div>
+  <div class="statbox"><div class="lab">平均响应耗时</div><div class="n" id="us_avg">—</div><div class="sub">只计算带耗时记录的回复</div></div>
+ </div>
+ <p class="hint">上游统计与本地估算分开显示,不会混成一个“精确总量”;本地估算仅按正文字符数÷2估算输出 token,不包含输入或思考 token。不同供应商定价不同,这里不估算费用。</p>
+ <div class="tablewrap"><table class="utable">
+  <thead><tr><th>卡片</th><th>渠道</th><th>模型</th><th>提示词</th><th>回复</th><th>上游统计</th><th>输出估算</th><th>平均耗时</th></tr></thead>
+  <tbody id="us_rows"><tr><td colspan="8" class="hint">打开页签后加载</td></tr></tbody>
+ </table></div>
+</div>
+<div id="t_ab" style="display:none">
+ <div class="aboutcard">
+  <h2>RP Arena <span class="hint" id="ab_version"></span></h2>
+  <div class="hint">多模型角色扮演提示词并行测试台</div>
+  <div class="aboutgrid">
+   <div class="k">当前方案</div><div id="ab_profile">—</div>
+   <div class="k">Python</div><div id="ab_python">—</div>
+   <div class="k">日志等级</div><div id="ab_log">—</div>
+   <div class="k">运行方式</div><div>仅监听本机 127.0.0.1</div>
+   <div class="k">开源许可</div><div><a id="ab_license" href="https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a></div>
+   <div class="k">版权所有</div><div id="ab_copyright">Copyright (C) 2026 Yatsuki Renka</div>
+  </div>
+  <div class="notice" id="ab_privacy">配置、密钥、会话和统计均保存在本地;应用不包含遥测上传。</div>
+  <p class="hint">本程序不提供任何担保。你可以按照 GNU Affero General Public License v3.0 的条款重新分发和/或修改本程序；通过网络提供修改版服务时，须向相应用户提供完整对应源码。</p>
+  <div class="aboutlinks">
+   <a href="https://github.com/YatsukiRenka/rp-arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+   <a href="https://github.com/YatsukiRenka/rp-arena/blob/main/README.md" target="_blank" rel="noopener noreferrer">使用说明</a>
+   <a href="https://github.com/YatsukiRenka/rp-arena/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a>
+  </div>
+ </div>
+</div>
 </div></div>
 
 <!-- 文件编辑器 -->
@@ -131,6 +187,8 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 let S=[],CFG=null,PROFS=null;
 const $=id=>document.getElementById(id);
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');}
+function textLen(s){return [...String(s||'')].length;}
+function estTokens(s){return Math.ceil(textLen(s)/2);}
 function md(s){/* 轻量 markdown:代码块/行内码/标题/粗斜体/引用/列表/分隔线 */
  s=esc(s);
  s=s.replace(/```\w*\n?([\s\S]*?)```/g,(_,c)=>'<pre>'+c.replace(/\n$/,'')+'</pre>');
@@ -215,7 +273,7 @@ function cardHtml(s,i){
   const u=m.meta&&m.meta.usage;
   let foot=`<div class="mfoot"><button class="mcopy" title="复制原文" onclick="copyMsg('${s.id}',${k},this)">⧉</button><span style="flex:1"></span>`;
   if(m.role!='user'){
-   const tok=u?(u.in+u.out+(u.think||0))+' tok':'~'+Math.ceil(m.content.length/2)+' tok';
+   const tok=u?(u.in+u.out+(u.think||0))+' tok':'~'+estTokens(m.content)+' tok';
    const ms=m.meta&&m.meta.ms!=null?' · '+(m.meta.ms/1000).toFixed(1)+'s':'';
    foot+=`<span class="mmeta" title="点击查看明细" onclick="metaPop('${s.id}',${k},this)">${tok}${ms}</span>`;
   }
@@ -359,11 +417,11 @@ function metaPop(id,k,el){
  if(u){L.push('输入 tokens: '+u.in);L.push('输出 tokens: '+u.out);
   if(u.think)L.push('思考 tokens: '+u.think);
   L.push('合计: '+(u.in+u.out+(u.think||0)));L.push('来源: 上游 usage 统计');}
- else{L.push('输出估算: ~'+Math.ceil(m.content.length/2)+' tok(按字符数/2)');
+ else{L.push('输出估算: ~'+estTokens(m.content)+' tok(按字符数/2)');
   L.push('来源: 本地估算,上游未返回 usage');}
  if(meta.ms!=null)L.push('总耗时: '+(meta.ms/1000).toFixed(2)+'s');
  if(meta.first_ms!=null)L.push('首字延迟: '+(meta.first_ms/1000).toFixed(2)+'s');
- L.push('正文字符: '+m.content.length);
+ L.push('正文字符: '+textLen(m.content));
  const d=document.createElement('div');d.className='mpop';d.textContent=L.join('\n');d.title='点击关闭';
  const r=el.getBoundingClientRect(),cr=card.getBoundingClientRect();
  d.style.top=Math.min(Math.max(34,r.top-cr.top-10),card.clientHeight-140)+'px';
@@ -377,10 +435,52 @@ async function openSettings(){
  $('pm_sel').innerHTML=PROFS.list.map(n=>`<option value="${esc(n)}" ${n==PROFS.current?'selected':''}>${esc(n)}${n==PROFS.current?'(当前)':''}</option>`).join('');
  $('ge_cols').value=String(((CFG.ui||{}).columns)||0);
  $('ge_h').value=cardH();
- drawCh();drawPr();$('settings').style.display='block';}
+ $('ge_log').value=CFG.log_level||'INFO';
+ drawCh();drawPr();$('settings').style.display='block';
+ tab(document.querySelector('.tab.on')?.dataset.t||'ge');}
 function closeSettings(){$('settings').style.display='none';refresh();}
 function tab(t){for(const el of document.querySelectorAll('.tab'))el.classList.toggle('on',el.dataset.t==t);
- $('t_ge').style.display=t=='ge'?'':'none';$('t_ch').style.display=t=='ch'?'':'none';$('t_pr').style.display=t=='pr'?'':'none';}
+ for(const name of ['ge','ch','pr','us','ab'])$('t_'+name).style.display=t==name?'':'none';
+ if(t=='us')loadUsage();if(t=='ab')loadAbout();}
+
+const NUM=new Intl.NumberFormat('zh-CN');
+function fmtNum(v){return NUM.format(Number(v)||0);}
+function fmtMs(v){if(v==null)return '—';return v<1000?fmtNum(v)+' ms':(v/1000).toFixed(1)+' s';}
+async function loadUsage(){
+ const rows=$('us_rows');rows.innerHTML='<tr><td colspan="8" class="hint">统计中…</td></tr>';
+ try{
+  const data=await (await fetch('/api/usage')).json(),s=data.summary||{};
+  $('us_profile').textContent='方案: '+(data.profile||'default');
+  $('us_replies').textContent=fmtNum(s.replies);
+  $('us_known').textContent=fmtNum(s.known_tokens);
+  $('us_known_sub').textContent=`输入 ${fmtNum(s.input_tokens)} · 输出 ${fmtNum(s.output_tokens)} · 思考 ${fmtNum(s.thinking_tokens)}`;
+  $('us_est').textContent='~'+fmtNum(s.estimated_output_tokens);
+  $('us_coverage').textContent=(Number(s.usage_coverage)||0).toFixed(1)+'%';
+  $('us_avg').textContent=fmtMs(s.avg_ms);
+  const list=data.sessions||[];
+  rows.innerHTML=list.length?list.map(r=>`<tr>
+   <td>#${esc(String(r.session||''))}</td><td>${esc(String(r.channel||''))}</td>
+   <td>${esc(String(r.model||''))}</td><td>${esc(String(r.prompt||''))}</td>
+   <td>${fmtNum(r.replies)}</td><td>${fmtNum(r.known_tokens)}</td>
+   <td>~${fmtNum(r.estimated_output_tokens)}</td><td>${fmtMs(r.avg_ms)}</td></tr>`).join('')
+   :'<tr><td colspan="8" class="hint">当前方案没有卡片</td></tr>';
+ }catch(e){rows.innerHTML=`<tr><td colspan="8" class="err">统计加载失败: ${esc(String(e))}</td></tr>`;}
+}
+async function loadAbout(){
+ try{
+  const data=await (await fetch('/api/about')).json();
+  $('ab_version').textContent='v'+(data.version||'');
+  $('ab_profile').textContent=data.profile||'default';
+  $('ab_python').textContent=data.python||'—';
+  $('ab_log').textContent=data.log_level||'INFO';
+  $('ab_license').textContent=data.license||'AGPL-3.0-only';
+  $('ab_license').href=data.license_url||'https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE';
+  $('ab_copyright').textContent=data.copyright||'Copyright (C) 2026 Yatsuki Renka';
+  $('ab_privacy').textContent=data.local_only&&data.telemetry===false
+   ?'配置、密钥、会话和统计均保存在本地;应用仅监听本机且不包含遥测上传。'
+   :'请检查当前实例的网络与遥测配置。';
+ }catch(e){$('ab_version').textContent='信息加载失败';}
+}
 
 let CH_OPEN={};
 function drawCh(){

@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Yatsuki Renka
 """RP Arena —— 多模型角色扮演并行测试台
 
   pip install flask requests
@@ -20,6 +22,7 @@ from logging.handlers import RotatingFileHandler
 from flask import Flask, request, jsonify, Response
 import requests
 
+APP_VERSION = '1.1.1'
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'config.json')
 STATE_DIR = os.path.join(HERE, 'state')
@@ -37,6 +40,26 @@ _h = RotatingFileHandler(os.path.join(LOG_DIR, 'rp_arena.log'),
                          maxBytes=5 * 1024 * 1024, backupCount=3, encoding='utf-8')
 _h.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
 LOG.addHandler(_h)
+
+LOG_LEVELS = {
+    'DEBUG': logging.DEBUG,
+    'INFO': logging.INFO,
+    'WARNING': logging.WARNING,
+    'ERROR': logging.ERROR,
+}
+
+def normalize_log_level(value):
+    name = str(value or 'INFO').upper()
+    return name if name in LOG_LEVELS else 'INFO'
+
+def apply_log_level(value):
+    """立即更新应用文件日志与 Werkzeug 请求日志等级。"""
+    name = normalize_log_level(value)
+    level = LOG_LEVELS[name]
+    LOG.setLevel(level)
+    _h.setLevel(level)
+    logging.getLogger('werkzeug').setLevel(level)
+    return name
 
 THINK_RE = re.compile(r'<think(?:ing)?>.*?</think(?:ing)?>', re.S)
 
@@ -385,20 +408,108 @@ def load_state(sid):
 def save_state(sid, st):
     json.dump(st, open(s_path(sid), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 
+def _usage_number(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+def collect_usage(cfg):
+    """汇总当前方案已落盘的回复元数据,不读取或返回消息正文。"""
+    keys = ('replies', 'usage_replies', 'estimated_replies', 'input_tokens',
+            'output_tokens', 'thinking_tokens', 'estimated_output_tokens',
+            'elapsed_ms', 'timed_replies')
+    total = {key: 0 for key in keys}
+    rows = []
+    for s in cfg.get('sessions', []):
+        row = {key: 0 for key in keys}
+        row.update({
+            'session': s.get('id', ''),
+            'channel': s.get('channel', ''),
+            'model': s.get('model', ''),
+            'prompt': s.get('prompt', ''),
+        })
+        for message in load_state(s.get('id', '')).get('messages', []):
+            if message.get('role') != 'assistant':
+                continue
+            row['replies'] += 1
+            meta = message.get('meta') if isinstance(message.get('meta'), dict) else {}
+            if meta.get('ms') is not None:
+                row['elapsed_ms'] += _usage_number(meta.get('ms'))
+                row['timed_replies'] += 1
+            usage = meta.get('usage')
+            if isinstance(usage, dict) and usage:
+                row['usage_replies'] += 1
+                row['input_tokens'] += _usage_number(usage.get('in'))
+                row['output_tokens'] += _usage_number(usage.get('out'))
+                row['thinking_tokens'] += _usage_number(usage.get('think'))
+            else:
+                row['estimated_replies'] += 1
+                content = str(message.get('content') or '')
+                row['estimated_output_tokens'] += (len(content) + 1) // 2
+        row['known_tokens'] = (row['input_tokens'] + row['output_tokens']
+                               + row['thinking_tokens'])
+        row['avg_ms'] = (round(row['elapsed_ms'] / row['timed_replies'])
+                         if row['timed_replies'] else None)
+        rows.append(row)
+        for key in keys:
+            total[key] += row[key]
+    total['known_tokens'] = (total['input_tokens'] + total['output_tokens']
+                             + total['thinking_tokens'])
+    total['avg_ms'] = (round(total['elapsed_ms'] / total['timed_replies'])
+                       if total['timed_replies'] else None)
+    total['usage_coverage'] = (round(total['usage_replies'] * 100 / total['replies'], 1)
+                               if total['replies'] else 0)
+    return {'profile': cur_profile(cfg), 'summary': total, 'sessions': rows}
+
 # ---------- API ----------
 
 @app.get('/api/config')
 def api_config_get():
-    return jsonify(load_cfg())
+    cfg = load_cfg()
+    cfg['log_level'] = normalize_log_level(cfg.get('log_level'))
+    return jsonify(cfg)
 
 @app.post('/api/config')
 def api_config_set():
     cfg = request.get_json()
+    if not isinstance(cfg, dict):
+        return jsonify({'ok': False, 'error': '配置必须是 JSON 对象'})
     for key in ('channels', 'prompts', 'sessions'):
         if key not in cfg:
             return jsonify({'ok': False, 'error': f'缺少 {key}'})
+    cfg['log_level'] = normalize_log_level(cfg.get('log_level'))
     save_cfg(cfg)
-    return jsonify({'ok': True})
+    level = apply_log_level(cfg['log_level'])
+    LOG.debug('config saved profile=%s channels=%d prompts=%d sessions=%d log_level=%s',
+              cur_profile(cfg), len(cfg['channels']), len(cfg['prompts']),
+              len(cfg['sessions']), level)
+    return jsonify({'ok': True, 'log_level': level})
+
+@app.get('/api/usage')
+def api_usage():
+    result = collect_usage(load_cfg())
+    LOG.debug('usage profile=%s replies=%d coverage=%s%%',
+              result['profile'], result['summary']['replies'],
+              result['summary']['usage_coverage'])
+    return jsonify(result)
+
+@app.get('/api/about')
+def api_about():
+    cfg = load_cfg()
+    return jsonify({
+        'name': 'RP Arena',
+        'version': APP_VERSION,
+        'python': sys.version.split()[0],
+        'profile': cur_profile(cfg),
+        'log_level': logging.getLevelName(LOG.level),
+        'local_only': True,
+        'telemetry': False,
+        'license': 'AGPL-3.0-only',
+        'license_url': 'https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE',
+        'copyright': 'Copyright (C) 2026 Yatsuki Renka',
+        'repository': 'https://github.com/YatsukiRenka/rp-arena',
+    })
 
 @app.get('/api/profiles')
 def api_profiles():
@@ -423,8 +534,10 @@ def api_profiles_act():
     if act == 'new':       # 新建:沿用渠道,清空提示词与卡片
         snapshot(cfg)
         new = {'profile': name, 'port': cfg.get('port', 7860), 'ui': cfg.get('ui', {}),
+               'log_level': normalize_log_level(cfg.get('log_level')),
                'channels': cfg.get('channels', []), 'prompts': [], 'sessions': []}
         save_cfg(new)
+        apply_log_level(new['log_level'])
         snapshot(new)
         LOG.info(f'profile new {name}')
         return jsonify({'ok': True})
@@ -437,7 +550,9 @@ def api_profiles_act():
         snapshot(cfg)  # 切走前自动保存当前方案
         new = json.load(open(p, encoding='utf-8'))
         new['profile'] = name
+        new['log_level'] = normalize_log_level(new.get('log_level'))
         save_cfg(new)
+        apply_log_level(new['log_level'])
         LOG.info(f'profile load {name}')
         return jsonify({'ok': True})
     if act == 'del':
@@ -745,5 +860,6 @@ if __name__ == '__main__':
             save_cfg(json.load(open(example, encoding='utf-8')))
             print(f'未找到 {CFG_PATH},已从 config.example.json 复制,请在设置页填入 key')
     cfg = load_cfg()
+    cfg['log_level'] = apply_log_level(cfg.get('log_level'))
     migrate_flat_state()
     app.run(host='127.0.0.1', port=int(cfg.get('port', 7860)), threaded=True)
