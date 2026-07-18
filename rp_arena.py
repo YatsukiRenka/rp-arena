@@ -22,7 +22,7 @@ from logging.handlers import RotatingFileHandler
 from flask import Flask, request, jsonify, Response
 import requests
 
-APP_VERSION = '1.1.1'
+APP_VERSION = '1.1.2'
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'config.json')
 STATE_DIR = os.path.join(HERE, 'state')
