@@ -1,5 +1,6 @@
 {
  "port": 7860,
+ "log_level": "INFO",
  "ui": {
   "columns": 0,
   "card_height": 540
