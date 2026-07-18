@@ -344,7 +344,8 @@ async function undoAll(){if(!confirm('对所有卡片撤回最近一轮?'))retur
  await Promise.all(S.map(s=>post('/api/undo',{id:s.id})));refresh();}
 async function resetAll(){if(!confirm('清空所有卡片的对话历史?'))return;
  await Promise.all(S.map(s=>post('/api/reset',{id:s.id})));refresh();}
-async function doExport(){const r=await (await fetch('/api/export',{method:'POST'})).json();alert('已导出到 '+r.dir);}
+async function doExport(){const r=await (await fetch('/api/export',{method:'POST'})).json();
+ alert('已合并导出 '+r.sessions+' 个会话 / '+r.groups+' 个对照组:\n'+(r.file||r.dir));}
 async function copyMsg(id,k,btn){
  const s=S.find(x=>x.id==id);if(!s)return;
  try{await navigator.clipboard.writeText(s.messages[k].content);}
@@ -402,7 +403,7 @@ function drawCh(){
      <button class="sec fx" onclick="testModel(${i},${j})">测试</button>
      <button class="warn fx" onclick="CFG.channels[${i}].models.splice(${j},1);drawCh()">删</button></div>`).join('');
    body=`<div class="frow">
-     <span class="lab">id</span><input style="flex:0 1 110px" value="${esc(c.id)}" onchange="CFG.channels[${i}].id=this.value">
+     <span class="lab">id</span><input style="flex:0 1 110px" value="${esc(c.id)}" onchange="chRename(${i},this.value)">
      <span class="lab">名称</span><input style="flex:0 1 140px" value="${esc(c.name||'')}" onchange="CFG.channels[${i}].name=this.value">
      <span class="lab">type</span><select class="fx" onchange="CFG.channels[${i}].type=this.value;drawCh()">
       ${['openai','anthropic','gemini'].map(t=>`<option ${c.type==t?'selected':''}>${t}</option>`).join('')}</select>
@@ -423,6 +424,16 @@ function addCh(){const id='ch'+(CFG.channels.length+1);
  CH_OPEN[id]=true;drawCh();}
 function tog1m(i,j,el){const c=CFG.channels[i];const m=c.models[j];c.ctx1m=c.ctx1m||{};
  if(el.checked)c.ctx1m[m]=true;else delete c.ctx1m[m];}
+function chRename(i,v){/* 改渠道 id 时,引用它的卡片自动跟随 */
+ const old=CFG.channels[i].id;v=v.trim();
+ if(!v||v==old)return;
+ if(CFG.channels.some((c,j)=>j!=i&&c.id==v)){alert('渠道 id「'+v+'」已存在');drawCh();return;}
+ CFG.channels[i].id=v;
+ let n=0;for(const s of CFG.sessions)if(s.channel==old){s.channel=v;n++;}
+ for(const s of S)if(s.channel==old)s.channel=v;
+ CH_OPEN[v]=CH_OPEN[old];delete CH_OPEN[old];
+ drawCh();
+ if(n)alert(n+' 张卡片已跟随改为渠道「'+v+'」(点「保存配置」生效)');}
 async function fetchModels(i){
  await post('/api/config',CFG);
  const r=await (await fetch('/api/models?channel='+encodeURIComponent(CFG.channels[i].id))).json();
@@ -457,7 +468,7 @@ function drawPr(){
     <textarea rows="1" placeholder="替换为(留空 = 删除该段)" onchange="CFG.prompts[${i}].replacements[${k}][1]=this.value">${esc(r[1]||'')}</textarea>
     <button class="warn fx" onclick="CFG.prompts[${i}].replacements.splice(${k},1);drawPr()">删</button></div>`).join('');
    body=`<div class="frow">
-   <span class="lab">id</span><input style="flex:0 1 120px" value="${esc(p.id)}" onchange="CFG.prompts[${i}].id=this.value">
+   <span class="lab">id</span><input style="flex:0 1 120px" value="${esc(p.id)}" onchange="prRename(${i},this.value)">
    <span class="lab">名称</span><input style="flex:0 1 160px" value="${esc(p.name||'')}" onchange="CFG.prompts[${i}].name=this.value">
    <span class="lab">扫描深度</span><input style="flex:0 1 56px" value="${p.scan_depth||10}" onchange="CFG.prompts[${i}].scan_depth=parseInt(this.value)||10"></div>
    ${['base_prompt_file','worldbook_file'].map(k=>`
@@ -511,8 +522,18 @@ async function previewPr(i){
  out.style.display='block';out.value=r.system;
  n.textContent=r.chars+' 字符';}
 function addPr(){const id='p'+(CFG.prompts.length+1);
- CFG.prompts.push({id,name:'',base_prompt_file:'',worldbook_file:'',persona_file:'',extra_system:'',scan_depth:10,replacements:[]});
+ CFG.prompts.push({id,name:'',base_prompt_file:'',worldbook_file:'',persona:'',scan_depth:10,replacements:[]});
  PR_OPEN[id]=true;drawPr();}
+function prRename(i,v){/* 改档案 id 时,引用它的卡片自动跟随 */
+ const old=CFG.prompts[i].id;v=v.trim();
+ if(!v||v==old)return;
+ if(CFG.prompts.some((p,j)=>j!=i&&p.id==v)){alert('档案 id「'+v+'」已存在');drawPr();return;}
+ CFG.prompts[i].id=v;
+ let n=0;for(const s of CFG.sessions)if(s.prompt==old){s.prompt=v;n++;}
+ for(const s of S)if(s.prompt==old)s.prompt=v;
+ PR_OPEN[v]=PR_OPEN[old];delete PR_OPEN[old];
+ drawPr();
+ if(n)alert(n+' 张卡片已跟随改为档案「'+v+'」(点「保存配置」生效)');}
 
 async function saveCfg(){const r=await post('/api/config',CFG);alert(r.ok?'已保存':'保存失败: '+r.error);refresh();}
 

@@ -14,7 +14,7 @@
 思维预算:off/low/medium/high/custom(tokens),按协议映射(openai=reasoning_effort,
 anthropic=thinking.budget_tokens,gemini=thinkingConfig.thinkingBudget)。
 """
-import json, os, re, sys, time, threading
+import csv, json, os, re, sys, time, threading
 import logging
 from logging.handlers import RotatingFileHandler
 from flask import Flask, request, jsonify, Response
@@ -627,24 +627,112 @@ def api_export():
     ts = time.strftime('%Y%m%d-%H%M%S')
     out_dir = os.path.join(EXPORT_DIR, ts)
     os.makedirs(out_dir, exist_ok=True)
-    rows = ['session,channel,model,prompt,rounds,score,notes']
+
+    def candidate_label(index):
+        """0 -> A, 25 -> Z, 26 -> AA。"""
+        label = ''
+        n = index + 1
+        while n:
+            n, rem = divmod(n - 1, 26)
+            label = chr(65 + rem) + label
+        return label
+
+    def md_cell(value):
+        """把配置值安全放进 Markdown 表格单元格。"""
+        return str(value or '').replace('|', r'\|').replace('\r', '').replace('\n', '<br>')
+
+    # 同一渠道、同一模型视为一个提示词对照组;每个候选保留完整多轮上下文。
+    groups = {}
     for s in cfg['sessions']:
         st = load_state(s['id'])
-        n = sum(1 for m in st['messages'] if m['role'] == 'user')
-        rows.append(f"{s['id']},{s['channel']},{s['model']},{s['prompt']},{n},,")
-        with open(os.path.join(out_dir, f"{s['id']}.md"), 'w', encoding='utf-8') as f:
-            f.write(f"# #{s['id']} · channel={s['channel']} · model={s['model']} · prompt={s['prompt']}\n\n")
-            rnd = 0
-            for m in st['messages']:
-                if m['role'] == 'user':
-                    rnd += 1
-                    f.write(f"### R{rnd} 玩家\n\n{m['content']}\n\n")
-                else:
-                    lines = len([l for l in m['content'].splitlines() if l.strip().startswith('**')])
-                    f.write(f"### R{rnd} AI({lines}行)\n\n{m['content']}\n\n### R{rnd} 评注\n\n(在此评分/备注)\n\n")
-    with open(os.path.join(out_dir, 'scores.csv'), 'w', encoding='utf-8') as f:
-        f.write('\n'.join(rows))
-    return jsonify({'ok': True, 'dir': out_dir})
+        messages = st.get('messages', [])
+        item = {
+            'session': s,
+            'messages': messages,
+            'rounds': sum(1 for m in messages if m.get('role') == 'user'),
+        }
+        groups.setdefault((s.get('channel', ''), s.get('model', '')), []).append(item)
+
+    group_list = list(groups.values())
+    review_path = os.path.join(out_dir, 'review.md')
+    mapping = []
+    with open(review_path, 'w', encoding='utf-8') as f:
+        f.write('# RP Arena 合并评审\n\n')
+        f.write(f'> 导出时间:{time.strftime("%Y-%m-%d %H:%M:%S")} · '
+                f'{len(cfg["sessions"])} 个会话 · {len(group_list)} 个对照组\n\n')
+        f.write('## 使用说明\n\n')
+        f.write('- 每个 `REVIEW_BLOCK` 是独立评审单元,候选均保留完整多轮对话。\n')
+        f.write('- 建议 AI 每次只读取一个评审块;有多个候选时交换候选顺序复评一次。\n')
+        f.write('- 候选身份统一放在文末,完成盲评后再展开查看。\n')
+        f.write('- 评分建议采用 1–10 分,并在“证据/备注”中引用具体轮次。\n\n')
+        f.write('## 对照组索引\n\n')
+        f.write('| 对照组 | 候选数 | 最大轮数 | 跳转 |\n')
+        f.write('|---|---:|---:|---|\n')
+        for gi, items in enumerate(group_list, 1):
+            max_rounds = max((item['rounds'] for item in items), default=0)
+            f.write(f'| G{gi:02d} | {len(items)} | {max_rounds} | [打开](#group-{gi:02d}) |\n')
+        if not group_list:
+            f.write('| — | 0 | 0 | — |\n')
+        f.write('\n')
+
+        for gi, items in enumerate(group_list, 1):
+            gid = f'G{gi:02d}'
+            f.write(f'<a id="group-{gi:02d}"></a>\n')
+            f.write(f'<!-- REVIEW_BLOCK_START group={gid} -->\n')
+            f.write(f'## 对照组 {gid}\n\n')
+            for ci, item in enumerate(items):
+                label = candidate_label(ci)
+                s = item['session']
+                mapping.append((gid, label, s, item['rounds']))
+                f.write(f'### 候选 {label}\n\n')
+                if not item['messages']:
+                    f.write('（暂无对话）\n\n')
+                    continue
+                rnd = 0
+                for m in item['messages']:
+                    if m.get('role') == 'user':
+                        rnd += 1
+                        f.write(f'#### R{rnd} 玩家\n\n{m.get("content", "")}\n\n')
+                    else:
+                        lines = len([line for line in m.get('content', '').splitlines()
+                                     if line.strip().startswith('**')])
+                        f.write(f'#### R{rnd} AI({lines}行)\n\n{m.get("content", "")}\n\n')
+            f.write('### 本组评分\n\n')
+            f.write('| 候选 | 人设一致性 | 文风 | 互动感 | 剧情推进 | 长程稳定性 | 总分 | 证据/备注 |\n')
+            f.write('|---|---:|---:|---:|---:|---:|---:|---|\n')
+            for ci in range(len(items)):
+                f.write(f'| {candidate_label(ci)} |  |  |  |  |  |  |  |\n')
+            f.write('\n**本组结论:**\n\n')
+            f.write('<!-- REVIEW_BLOCK_END -->\n\n')
+
+        f.write('## 总体结论\n\n')
+        f.write('| 对照组 | 优胜候选 | 置信度 | 结论/证据 |\n')
+        f.write('|---|---|---|---|\n')
+        for gi in range(1, len(group_list) + 1):
+            f.write(f'| G{gi:02d} |  |  |  |\n')
+        if not group_list:
+            f.write('| — |  |  |  |\n')
+        f.write('\n')
+
+        f.write('<details>\n<summary>身份映射（完成盲评后查看）</summary>\n\n')
+        f.write('| 对照组 | 候选 | 会话 | 渠道 | 模型 | 提示词 | 轮数 |\n')
+        f.write('|---|---|---|---|---|---|---:|\n')
+        for gid, label, s, rounds in mapping:
+            f.write(f'| {gid} | {label} | {md_cell(s.get("id"))} | '
+                    f'{md_cell(s.get("channel"))} | {md_cell(s.get("model"))} | '
+                    f'{md_cell(s.get("prompt"))} | {rounds} |\n')
+        f.write('\n</details>\n')
+
+    # CSV 保留原有列顺序,末尾追加对照组/候选标签,便于表格汇总。
+    with open(os.path.join(out_dir, 'scores.csv'), 'w', encoding='utf-8', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['session', 'channel', 'model', 'prompt', 'rounds',
+                         'score', 'notes', 'group', 'candidate'])
+        for gid, label, s, rounds in mapping:
+            writer.writerow([s.get('id', ''), s.get('channel', ''), s.get('model', ''),
+                             s.get('prompt', ''), rounds, '', '', gid, label])
+    return jsonify({'ok': True, 'dir': out_dir, 'file': review_path,
+                    'sessions': len(cfg['sessions']), 'groups': len(group_list)})
 
 @app.get('/')
 def index():
