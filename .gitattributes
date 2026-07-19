@@ -1,4 +1,6 @@
 # git archive 打 Release ZIP 时排除仓库自动化文件,
-# 保证归档内容与 update_manifest.json 受管清单一致
+# 保证归档内容与 update_manifest.json 受管清单一致。
+# .github 匹配目录供 git archive 整树排除,.github/** 供 check-attr 按文件命中
 .github export-ignore
+.github/** export-ignore
 .gitattributes export-ignore

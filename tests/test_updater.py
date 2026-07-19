@@ -91,6 +91,32 @@ class UpdaterTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(updater.UpdateError):
                 updater.safe_relative_path(path)
 
+    def test_validate_manifest_skips_export_ignored_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            git = ['git', '-C', str(root)]
+            subprocess.run(git + ['init', '-q'], check=True)
+            (root / 'app.txt').write_text('app', encoding='utf-8')
+            (root / '.gitattributes').write_text(
+                '.github export-ignore\n.github/** export-ignore\n'
+                '.gitattributes export-ignore\n',
+                encoding='utf-8',
+            )
+            (root / '.github').mkdir()
+            (root / '.github' / 'release.yml').write_text('ci', encoding='utf-8')
+            write_json(root / updater.MANIFEST_NAME, {
+                'schema': 1,
+                'version': '2.0.0',
+                'managed_files': [updater.MANIFEST_NAME, 'app.txt'],
+            })
+
+            updater.validate_manifest_tree(root, '2.0.0')
+
+            # 未被 export-ignore 的多余文件仍然要求登记
+            (root / 'extra.txt').write_text('extra', encoding='utf-8')
+            with self.assertRaisesRegex(updater.UpdateError, 'extra.txt'):
+                updater.validate_manifest_tree(root, '2.0.0')
+
     def test_rejects_case_insensitive_duplicate_paths(self):
         manifest = {
             'schema': 1,

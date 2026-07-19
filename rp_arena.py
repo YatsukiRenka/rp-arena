@@ -24,7 +24,7 @@ from flask import Flask, request, jsonify, Response, send_file
 import requests
 
 sys.dont_write_bytecode = True
-APP_VERSION = '1.1.2'
+APP_VERSION = '1.2.0'
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, 'data')   # 全部运行期数据集中在这里,顶层只留程序与文档
 

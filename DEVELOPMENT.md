@@ -1,6 +1,6 @@
 # RP Arena 开发文档
 
-面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v1.1.2。
+面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v1.2.0。
 
 ## 总体结构
 
@@ -87,14 +87,13 @@ static/js/main.js          # 初始化与事件绑定
 3. 请求 `/api/about` 做健康检查,并验证本次涉及的页面或 API 已来自当前工作区版本。
 4. 向用户提供测试地址、已同步状态、验证重点和已知限制;用户测试通过前不发布版本。
 
-## 发布流程
+## 发布流程(GitHub Actions 自动发布)
 
-1. 更新 `APP_VERSION`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复**。
-2. 运行 `python -m unittest discover -s tests` 和既有机械检查,再用 `python updater.py --validate-manifest --version X.Y.Z` 核对受管清单覆盖全部待发布文件。
+1. 更新 `APP_VERSION`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。
+2. 本地自查:`python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z`。
 3. 中文 commit → `git tag -a vX.Y.Z` → `git push origin main vX.Y.Z`。
-4. `git archive --format=zip -o rp-arena-vX.Y.Z.zip vX.Y.Z`(只含跟踪文件,天然无密钥),再执行 `python updater.py --check-archive rp-arena-vX.Y.Z.zip --version X.Y.Z`。
-5. GitHub REST API 建 release(tag_name/name/body=changelog 摘要)并上传 zip 资产;确认资产 API 已生成 `sha256:` digest,否则内置更新器会拒绝安装。
-6. release notes 末尾链接 CHANGELOG.md。
+4. 推送标签后 `.github/workflows/release.yml` 自动执行:测试 → 校验 `APP_VERSION`/受管清单与标签一致 → `git archive` 打 zip(`.gitattributes` 用 export-ignore 把 `.github` 与自身排除出归档,保证归档与受管清单一致且天然无密钥)→ `--check-archive` 核对 → `.github/release_notes.py` 从 CHANGELOG 提取该版本段生成说明(自动附「推荐使用页面内置自动更新」提示与 CHANGELOG 链接)→ 创建 Release 并上传资产。
+5. 发布后确认资产已生成 `sha256:` digest(内置更新器拒绝安装无摘要的资产);Action 失败时按日志修复,删除远端标签重打。
 
 ## MCP 方向(暂不内置)
 

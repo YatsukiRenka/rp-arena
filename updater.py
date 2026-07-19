@@ -447,6 +447,21 @@ def validate_manifest_tree(root: Path, expected_version: Optional[str]) -> None:
         encoding='utf-8',
     )
     tracked = {line.strip().replace('\\', '/') for line in result.stdout.splitlines() if line.strip()}
+    if tracked:
+        # export-ignore 的文件(.gitattributes 声明)不进 git archive,也不进受管清单。
+        # 必须用 -z:换行分隔在 Windows 上会被 text 模式翻译成 \r\n,路径带 \r 导致匹配失败
+        attr = subprocess.run(
+            ['git', '-C', str(root), 'check-attr', '-z', 'export-ignore', '--stdin'],
+            input='\0'.join(sorted(tracked)),
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+        )
+        fields = attr.stdout.split('\0')
+        for i in range(0, len(fields) - 2, 3):  # -z 输出为 path\0attr\0value 三元组
+            if fields[i + 2] == 'set':
+                tracked.discard(fields[i])
     managed = set(manifest['managed_files'])
     if tracked != managed:
         missing = sorted(tracked - managed)
