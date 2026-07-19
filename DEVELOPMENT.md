@@ -4,7 +4,7 @@
 
 ## 总体结构
 
-当前为零构建、零前端框架:`rp_arena.py`(Flask 服务端)+ `ui.html`(原生 HTML/CSS/JS)+ `updater.py`(独立更新与回滚进程)。前端每次 GET / 时现读文件,**改 ui.html 刷新浏览器即生效;改 rp_arena.py 必须重启进程**。
+当前为零构建、零前端框架:`rp_arena.py`(Flask 服务端)+ `templates/`、`static/`(原生 HTML/CSS/JS)+ `updater.py`(独立更新与回滚进程)。前端资源由 Flask 直接提供，静态资源 URL 带 `APP_VERSION` 查询参数；**改模板或静态资源后刷新浏览器即生效，改 rp_arena.py 必须重启进程**。
 
 运行期数据统一在 `data/`(全部 gitignore;`migrate_data_layout()` 在模块导入时把旧版顶层的 config.json/configs/state/usage/logs 整体搬入,新旧同存时不合并):
 
@@ -36,7 +36,7 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
 | 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
 
-## 前端(ui.html)
+## 前端(templates/ + static/)
 
 - 全局:`S`(会话+历史)`CFG`(配置)`PROFS`(方案列表);`refresh()` 三者并取。
 - 渲染:`render()` 全量(保留滚动位置与输入草稿),`renderCard(i)` 单卡局部重绘(卡内下拉改动只走这个,避免页面弹顶)。
@@ -54,16 +54,16 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 - `requirements.txt` 内容变化时才运行 pip;新服务必须在限定时间内从 `/api/about` 返回目标版本,否则终止新服务、恢复备份并重启旧版本。
 - Windows 使用独立可见控制台承载更新后的服务,方便继续用 `Ctrl+C` 停止;其他平台把独立更新过程的控制台输出写入 `.updates/updater-console.log`。
 
-## 前端拆分方向
+## 前端目录
 
-`ui.html` 已超过适合长期维护的单文件规模。下一步优先做**无框架、无构建的等价拆分**,先降低文件耦合,不同时引入 React/Vue、状态库和打包工具:
+前端保持**无框架、无构建**，按页面结构、样式领域和脚本职责拆分：
 
 ```
 templates/index.html       # 只保留页面语义结构和弹层骨架
 static/css/tokens.css      # 主题变量、颜色与尺寸
 static/css/app.css         # 主页卡片、消息和通用控件
 static/css/settings.css    # 设置、用量、关于和更新界面
-static/js/api.js           # fetch/SSE 与统一错误处理
+static/js/api.js           # fetch 与统一 POST 请求
 static/js/state.js         # S/CFG/PROFS 和本地 UI 状态
 static/js/render.js        # 卡片、消息和 Markdown 渲染
 static/js/sessions.js      # 发送、群发、撤回、清空、导出
@@ -72,7 +72,7 @@ static/js/about.js         # 用量、关于、主题和软件更新
 static/js/main.js          # 初始化与事件绑定
 ```
 
-迁移分三次完成:先把内联 CSS 原样移出并做视觉回归;再把 JS 按职责迁为 ES modules,同时把内联 `onclick/onchange` 改成集中事件绑定;最后才根据复用度决定是否引入组件框架。Flask 改用 `templates/` 与内置 `static/`,静态资源 URL 带 `APP_VERSION` 查询参数避免升级后浏览器继续使用旧缓存。每一步都应保持 API 和界面行为不变,并同步更新 `update_manifest.json`。
+各脚本作为独立的原生浏览器文件按顺序加载，共享少量应用状态；动态卡片和设置表单仍使用原生 DOM 事件，不引入 React/Vue、状态库或打包工具。Flask 使用 `templates/` 与内置 `static/`，静态资源 URL 带 `APP_VERSION` 查询参数，避免升级后浏览器继续使用旧缓存。新增或删除前端文件时必须同步更新 `update_manifest.json`。
 
 ## 配置字段速查
 
@@ -83,7 +83,7 @@ static/js/main.js          # 初始化与事件绑定
 本软件后续每一次功能更改或 Debug 修复都必须同步到用户可访问的测试环境后再交付,不能只停留在源码:
 
 1. 运行与改动范围相称的自动化测试、语法检查和 `git diff --check`。
-2. 仅改 `ui.html` 时确认运行实例能读取最新文件并提示浏览器刷新;改 `rp_arena.py`、依赖或启动逻辑时,先确认 7860 端口对应的旧实例,再重启本地测试服务。
+2. 仅改 `templates/` 或 `static/` 时确认运行实例能读取最新文件并提示浏览器刷新；改 `rp_arena.py`、依赖或启动逻辑时，先确认 7860 端口对应的旧实例，再重启本地测试服务。
 3. 请求 `/api/about` 做健康检查,并验证本次涉及的页面或 API 已来自当前工作区版本。
 4. 向用户提供测试地址、已同步状态、验证重点和已知限制;用户测试通过前不发布版本。
 

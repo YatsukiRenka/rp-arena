@@ -89,7 +89,7 @@ python rp_arena.py
 
 1. 把新版本 ZIP 解压到一个新目录,不要直接用整个压缩包覆盖旧目录。
 2. 从旧目录复制 `data/` 整个目录(旧版布局则复制 `config.json`、`configs/`、`state/`、`usage/`,新版本启动时会自动迁入 `data/`),以及自己添加的提示词/世界书文件到新目录。
-3. 不要用旧版的 `rp_arena.py`、`ui.html` 或 `config.example.json` 覆盖新版本。
+3. 不要用旧版的 `rp_arena.py`、`templates/`、`static/` 或 `config.example.json` 覆盖新版本。
 4. 在新目录执行 `python -m pip install -r requirements.txt`,然后运行 `python rp_arena.py`。
 5. 确认配置、历史和界面正常后,再删除旧目录。
 
@@ -122,7 +122,9 @@ python rp_arena.py
 
 ```
 rp_arena.py            # 服务端(单文件 Flask)
-ui.html                # 前端(单文件,无构建)
+templates/index.html   # 前端页面结构
+static/css/            # 主题、主界面和设置样式
+static/js/             # 按 API、状态、渲染、会话、设置等职责拆分的原生脚本
 updater.py             # 独立安装、健康检查与回滚进程
 update_manifest.json   # Release ZIP 的受管程序文件清单
 config.example.json    # 配置模板

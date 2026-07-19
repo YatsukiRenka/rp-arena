@@ -20,7 +20,7 @@ import csv, datetime as dt, hashlib, io, json, os, re, shutil, subprocess, sys, 
 import zipfile
 import logging
 from logging.handlers import RotatingFileHandler
-from flask import Flask, request, jsonify, Response, send_file
+from flask import Flask, request, jsonify, Response, send_file, render_template
 import requests
 
 sys.dont_write_bytecode = True
@@ -1595,7 +1595,7 @@ def api_export():
 
 @app.get('/')
 def index():
-    return Response(open(os.path.join(HERE, 'ui.html'), encoding='utf-8').read(), mimetype='text/html')
+    return render_template('index.html', app_version=APP_VERSION)
 
 if __name__ == '__main__':
     if not os.path.exists(CFG_PATH):
