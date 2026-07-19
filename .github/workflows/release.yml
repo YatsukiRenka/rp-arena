@@ -1,0 +1,50 @@
+name: Release
+
+# 推送 vX.Y.Z 标签后自动:测试 → 版本/清单校验 → git archive 打包 →
+# 归档核对 → 从 CHANGELOG 提取版本段生成说明 → 创建 Release 并上传资产。
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: python -m pip install flask requests
+
+      - name: 运行测试
+        run: python -m unittest discover -s tests
+
+      - name: 校验版本号与受管清单
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          grep -qF "APP_VERSION = '$VERSION'" rp_arena.py \
+            || { echo "rp_arena.py 的 APP_VERSION 与标签 $GITHUB_REF_NAME 不一致"; exit 1; }
+          python updater.py --validate-manifest --version "$VERSION"
+
+      - name: 打包并核对 Release ZIP
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          git archive --format=zip -o "rp-arena-v$VERSION.zip" "$GITHUB_REF_NAME"
+          python updater.py --check-archive "rp-arena-v$VERSION.zip" --version "$VERSION"
+
+      - name: 生成发布说明
+        run: python .github/release_notes.py "${GITHUB_REF_NAME#v}" > release_notes.md
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" "rp-arena-v$VERSION.zip" \
+            --title "v$VERSION" --notes-file release_notes.md

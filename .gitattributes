@@ -1,0 +1,4 @@
+# git archive 打 Release ZIP 时排除仓库自动化文件,
+# 保证归档内容与 update_manifest.json 受管清单一致
+.github export-ignore
+.gitattributes export-ignore
