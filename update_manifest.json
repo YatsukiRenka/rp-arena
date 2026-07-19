@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "version": "1.1.2",
+  "managed_files": [
+    ".gitignore",
+    "CHANGELOG.md",
+    "DEVELOPMENT.md",
+    "LICENSE",
+    "README.md",
+    "config.example.json",
+    "requirements.txt",
+    "rp_arena.py",
+    "samples/sample_base_prompt.md",
+    "samples/sample_persona.md",
+    "samples/sample_worldbook.json",
+    "tests/test_export.py",
+    "tests/test_update_api.py",
+    "tests/test_updater.py",
+    "tests/test_usage.py",
+    "ui.html",
+    "update_manifest.json",
+    "updater.py"
+  ]
+}

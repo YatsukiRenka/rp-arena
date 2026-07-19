@@ -1,7 +1,9 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: AGPL-3.0-only
      Copyright (C) 2026 Yatsuki Renka -->
-<html><head><meta charset="utf-8"><title>RP Arena</title><style>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RP Arena</title><style>
 *{box-sizing:border-box}
 :root{--bg:#111;--panel:#1b1b1b;--border:#333;--border2:#2a2a2a;--fg:#ddd;--muted:#888;
  --input-bg:#222;--input-bd:#444;--accent:#2d5;--accent-fg:#000;--user:#8fc7ff;--lab:#8fc7ff;
@@ -9,14 +11,18 @@
 body.light{--bg:#f2f2f0;--panel:#fff;--border:#ccc;--border2:#e2e2e2;--fg:#222;--muted:#777;
  --input-bg:#fafafa;--input-bd:#bbb;--accent:#1a8f4a;--accent-fg:#fff;--user:#1a62b8;--lab:#1a62b8;
  --warn:#c0392b;--live:#d98200;--dash:#bbb;--overlay:rgba(0,0,0,.35);--err:#c0392b;--shadow:rgba(0,0,0,.25)}
+html,body{min-width:0;max-width:100%;overflow-x:hidden}
 body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
-header{padding:8px 16px;background:var(--panel);display:flex;gap:12px;align-items:center;position:sticky;top:0;z-index:5;border-bottom:1px solid var(--border)}
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:10px;padding:10px}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;height:540px;position:relative}
+header{padding:8px 16px;background:var(--panel);display:flex;gap:12px;align-items:center;flex-wrap:wrap;
+ position:sticky;top:0;z-index:5;border-bottom:1px solid var(--border)}
+header>*{min-width:0}
+#grid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:10px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;
+ height:540px;position:relative;min-width:0}
 .chead{display:flex;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);flex-wrap:wrap}
 .chead .cid{color:var(--muted);font-size:12px;min-width:20px}
-.chead select{max-width:130px;font-size:12px}
-.hist{flex:1;overflow-y:auto;padding:8px 10px;font-size:13px;white-space:pre-wrap}
+.chead select{max-width:130px;min-width:0;font-size:12px}
+.hist{flex:1;overflow-y:auto;padding:8px 10px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
 .u{color:var(--user);margin:6px 0}.a{color:var(--fg);border-left:2px solid var(--accent);padding-left:6px;margin:6px 0}
 .a.live{border-left-color:var(--live)}
 .a.err{border-left-color:var(--err);color:var(--err)}
@@ -27,25 +33,37 @@ header{padding:8px 16px;background:var(--panel);display:flex;gap:12px;align-item
 .mmeta{cursor:pointer}.mmeta:hover{color:var(--accent)}
 .mpop{position:absolute;right:16px;background:var(--panel);border:1px solid var(--border);border-radius:8px;
  padding:10px 14px;z-index:6;box-shadow:0 6px 20px var(--shadow);font-size:12px;white-space:pre-line;cursor:pointer}
-.hist pre{background:var(--input-bg);border:1px solid var(--border2);border-radius:4px;padding:6px;overflow-x:auto;margin:2px 0}
-.hist code{background:var(--input-bg);border-radius:3px;padding:0 3px}
-.hist .mdh{font-weight:700}
-.hist blockquote{border-left:3px solid var(--muted);margin:2px 0 2px 4px;padding-left:8px;color:var(--muted)}
-.hist hr{border:0;border-top:1px solid var(--border)}
+.markdown{white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+.markdown .mdline{min-height:1.35em;white-space:pre-wrap}.markdown .mdblank{height:.7em}
+.markdown .mdh{font-weight:700;line-height:1.3;margin:7px 0 3px}
+.markdown .mdh1{font-size:1.45em}.markdown .mdh2{font-size:1.3em}.markdown .mdh3{font-size:1.15em}
+.markdown .mdli{display:flex;gap:7px;align-items:flex-start;min-height:1.35em}
+.markdown .mdmark{flex:0 0 auto;color:var(--muted);user-select:none}
+.markdown pre{background:var(--input-bg);border:1px solid var(--border2);border-radius:4px;padding:7px;
+ overflow-x:auto;margin:5px 0;white-space:pre;max-width:100%}
+.markdown code{background:var(--input-bg);border-radius:3px;padding:0 3px;font-family:Consolas,monospace}
+.markdown pre code{background:none;padding:0}
+.markdown blockquote{border-left:3px solid var(--muted);margin:4px 0 4px 4px;padding:2px 0 2px 8px;color:var(--muted)}
+.markdown hr{border:0;border-top:1px solid var(--border);margin:8px 0}
+.markdown a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.markdown del{color:var(--muted)}
 .reprow textarea{flex:1;width:auto;min-height:28px;font-family:Consolas,monospace;font-size:12px}
 .row{display:flex;gap:6px;padding:8px}
-textarea,input,select{background:var(--input-bg);color:var(--fg);border:1px solid var(--input-bd);border-radius:4px;padding:4px}
+textarea,input,select{background:var(--input-bg);color:var(--fg);border:1px solid var(--input-bd);border-radius:4px;
+ padding:4px;min-width:0;max-width:100%}
 textarea{resize:vertical;max-width:100%;width:100%;min-height:44px;max-height:60vh}
-.row textarea{flex:1;width:auto}
+.row textarea{flex:1;width:auto;min-width:0}.row button{flex:0 0 auto}
 #bc{flex:1;min-height:36px}
 button{background:var(--accent);color:var(--accent-fg);border:0;border-radius:4px;padding:4px 10px;cursor:pointer}
 button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var(--warn);color:#fff}
+button:disabled{opacity:.55;cursor:not-allowed}
 .busy{opacity:.6}
 #addcard{border:2px dashed var(--dash);border-radius:8px;height:540px;display:flex;align-items:center;justify-content:center;
  font-size:80px;color:var(--muted);cursor:pointer;user-select:none}
 #addcard:hover{color:var(--accent);border-color:var(--accent)}
-.overlay{display:none;position:fixed;inset:0;background:var(--overlay);z-index:10;overflow-y:auto}
-.panel{background:var(--panel);max-width:1050px;margin:30px auto;border-radius:10px;padding:16px;border:1px solid var(--border)}
+.overlay{display:none;position:fixed;inset:0;background:var(--overlay);z-index:10;overflow-y:auto;padding:0 12px}
+.panel{background:var(--panel);width:min(1050px,100%);max-width:1050px;margin:30px auto;border-radius:10px;
+ padding:16px;border:1px solid var(--border)}
 .tabs{display:flex;gap:8px;margin-bottom:12px;align-items:center;flex-wrap:wrap}
 .tab{padding:6px 14px;background:var(--input-bd);border-radius:6px;cursor:pointer}.tab.on{background:var(--accent);color:var(--accent-fg)}
 .pbox,.chbox{border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:10px}
@@ -66,7 +84,10 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 #fpanel{max-width:900px;display:flex;flex-direction:column;gap:8px}
 #ftext{height:60vh;font-family:Consolas,monospace;font-size:13px}
 .hint{color:var(--muted);font-size:12px}
-.statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:12px 0}
+.usagefilters{padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--input-bg)}
+.usagefilters label{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
+.usagefilters label select,.usagefilters label input{min-width:145px;color:var(--fg)}
+.statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:10px;margin:12px 0}
 .statbox{border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--input-bg)}
 .statbox .n{font-size:24px;font-weight:700;margin-top:5px}.statbox .sub{color:var(--muted);font-size:11px;margin-top:3px}
 .tablewrap{overflow-x:auto;border:1px solid var(--border);border-radius:8px;margin-top:10px}
@@ -74,10 +95,68 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 .utable th,.utable td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border2)}
 .utable th{color:var(--lab);background:var(--input-bg)}.utable tr:last-child td{border-bottom:0}
 .utable .err{color:var(--err)}
-.aboutcard{max-width:720px;border:1px solid var(--border);border-radius:10px;padding:18px;background:var(--input-bg)}
+.aboutcard{width:100%;max-width:none;border:1px solid var(--border);border-radius:10px;padding:18px;background:var(--input-bg)}
 .aboutcard h2{margin:0 0 5px}.aboutgrid{display:grid;grid-template-columns:120px 1fr;gap:8px 12px;margin:16px 0}
 .aboutgrid .k{color:var(--lab)}.notice{border-left:3px solid var(--accent);padding:8px 10px;background:var(--panel);font-size:13px}
 .aboutlinks{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}.aboutlinks a,.aboutgrid a{color:var(--accent)}
+.updatebox{border:1px solid var(--border);border-radius:8px;padding:12px;margin-top:14px;background:var(--panel)}
+.updatehead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.updatehead .hint{flex:1}
+.updatenotes{display:none;max-height:260px;overflow:auto;margin-top:10px;padding:10px;
+ border:1px solid var(--border2);border-radius:5px;font-size:12px;color:var(--fg)}
+.updatelink{display:none;color:var(--accent);font-size:12px;margin-top:8px}
+@media (max-width:900px){
+ header{padding:8px 10px;gap:8px}
+ .panel{margin:16px auto}
+}
+@media (max-width:640px){
+ header{position:static;padding:8px;gap:6px}
+ header>b{flex:0 0 auto}
+ header #profSel{flex:1 0 calc(100% - 90px);max-width:none!important}
+ #bc{order:20;flex:1 0 100%;width:100%;min-height:58px;max-height:120px}
+ header button{padding:6px 9px;flex:1 1 calc(25% - 6px)}
+ #gh{flex:0 0 34px;margin-left:0;padding:4px;justify-content:center}
+ #grid{gap:8px;padding:6px}
+ .card,#addcard{border-radius:6px}
+ .chead{align-items:stretch;padding:6px}
+ .chead .cid{align-self:center}
+ .chead select{flex:1 1 92px;max-width:none}
+ .chead>span[style]{flex:1 0 100%!important;height:0}
+ .chead button{flex:1 1 calc(25% - 6px);min-height:28px}
+ .hist{padding:7px 8px;font-size:13px}
+ .row{padding:6px}.row button{min-width:58px}
+ .overlay{padding:0}
+ .panel{width:100%;max-width:none;min-height:100vh;min-height:100dvh;margin:0;border-radius:0;
+  border-left:0;border-right:0;padding:10px}
+ .tabs{position:sticky;top:0;z-index:3;background:var(--panel);margin:-10px -10px 12px;padding:8px 10px;
+  border-bottom:1px solid var(--border)}
+ .tab{flex:1 1 auto;text-align:center;padding:6px 9px}
+ .mrow{flex-wrap:wrap;align-items:stretch}
+ .mrow>span{width:100%;flex:1 0 100%}
+ .mrow input,.mrow select{flex:1 1 150px;min-width:0}
+ .frow{align-items:stretch}
+ .frow>.lab{width:100%!important;flex:1 0 100%!important}
+ .usagefilters label{flex:1 1 100%;justify-content:space-between}
+ .usagefilters label select,.usagefilters label input{flex:1;min-width:0}
+ .mitem{flex-wrap:wrap;padding:6px 8px}
+ .mitem>span:first-child{flex:1 0 calc(100% - 50px)}
+ .mitem .st{max-width:100%;flex:1 0 100%;white-space:normal}
+ .reprow{flex-direction:column}
+ .reprow>.fx:not(button){display:none}
+ .aboutcard{padding:12px}
+ .aboutgrid{grid-template-columns:1fr;gap:3px;margin:12px 0}
+ .aboutgrid .k{margin-top:8px;font-size:12px}
+ .updatehead>b{flex:1}
+ .updatehead .hint{order:3;flex:1 0 100%}
+ .updatenotes{max-height:45vh}
+ .aboutlinks{gap:8px 14px}
+ #fpanel>div:first-child{flex-wrap:wrap}
+ #ftext{height:70vh}
+}
+@media (max-width:380px){
+ .chead .cid{flex:1 0 100%}
+ .chead select{flex-basis:calc(50% - 6px)}
+ .mfoot{gap:5px}
+}
 </style></head><body>
 <header><b>RP Arena</b>
 <select id="profSel" title="配置方案(切换时当前方案自动保存)" style="max-width:150px;font-size:13px" onchange="profAct('load',this.value)"></select>
@@ -138,19 +217,27 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
  <button class="sec" onclick="addPr()">+ 添加提示词档案</button>
 </div>
 <div id="t_us" style="display:none">
- <div class="frow"><b>当前方案用量</b><span class="hint" id="us_profile"></span><span style="flex:1"></span>
-  <button class="sec" onclick="loadUsage()">刷新</button></div>
- <div class="statgrid">
-  <div class="statbox"><div class="lab">AI 回复</div><div class="n" id="us_replies">—</div><div class="sub">当前方案已落盘</div></div>
-  <div class="statbox"><div class="lab">上游统计 tokens</div><div class="n" id="us_known">—</div><div class="sub" id="us_known_sub">输入 + 输出 + 思考</div></div>
-  <div class="statbox"><div class="lab">本地输出估算</div><div class="n" id="us_est">—</div><div class="sub">仅统计缺少 usage 的回复</div></div>
-  <div class="statbox"><div class="lab">Usage 覆盖率</div><div class="n" id="us_coverage">—</div><div class="sub">返回精确 usage 的回复占比</div></div>
-  <div class="statbox"><div class="lab">平均响应耗时</div><div class="n" id="us_avg">—</div><div class="sub">只计算带耗时记录的回复</div></div>
+ <div class="frow usagefilters">
+  <label>统计方案<select id="us_scope" onchange="loadUsage()"><option value="*">全部方案</option></select></label>
+  <label>开始日期<input id="us_start" type="date"></label>
+  <label>结束日期<input id="us_end" type="date"></label>
+  <button onclick="loadUsage()">查询</button>
+  <button class="sec" onclick="clearUsageDates()">全部日期</button>
+  <button class="warn" onclick="resetUsage()">清空记录</button>
  </div>
- <p class="hint">上游统计与本地估算分开显示,不会混成一个“精确总量”;本地估算仅按正文字符数÷2估算输出 token,不包含输入或思考 token。不同供应商定价不同,这里不估算费用。</p>
+ <div class="frow"><b>用量汇总</b><span class="hint" id="us_profile">打开页签后加载</span></div>
+ <div class="statgrid">
+  <div class="statbox"><div class="lab">请求数</div><div class="n" id="us_requests">—</div><div class="sub">成功完成并写入账本</div></div>
+  <div class="statbox"><div class="lab">输入</div><div class="n" id="us_input">—</div><div class="sub">总输入 tokens(含缓存部分)</div></div>
+  <div class="statbox"><div class="lab">输出</div><div class="n" id="us_output">—</div><div class="sub">输出 tokens</div></div>
+  <div class="statbox"><div class="lab">缓存创建</div><div class="n" id="us_cache_creation">—</div><div class="sub">计入总输入的 cache write</div></div>
+  <div class="statbox"><div class="lab">缓存命中</div><div class="n" id="us_cache_read">—</div><div class="sub">计入总输入的 cache read</div></div>
+  <div class="statbox"><div class="lab">缓存命中率</div><div class="n" id="us_cache_rate">—</div><div class="sub">命中 ÷ 有缓存字段请求的输入</div></div>
+ </div>
+ <p class="hint">统计独立保存在 usage/ 账本中，撤回、清空或删除会话不会扣除已经发生的调用用量。三协议统一口径：输入 = 非缓存输入 + 缓存创建 + 缓存命中；缓存字段只记录上游实际返回的 token，命中率只按返回了缓存字段的请求计算，不会被无缓存信息的请求稀释。</p>
  <div class="tablewrap"><table class="utable">
-  <thead><tr><th>卡片</th><th>渠道</th><th>模型</th><th>提示词</th><th>回复</th><th>上游统计</th><th>输出估算</th><th>平均耗时</th></tr></thead>
-  <tbody id="us_rows"><tr><td colspan="8" class="hint">打开页签后加载</td></tr></tbody>
+  <thead><tr><th>时间</th><th>方案</th><th>卡片</th><th>渠道</th><th>模型</th><th>提示词</th><th>输入</th><th>输出</th><th>思考</th><th>缓存创建</th><th>缓存命中</th><th>耗时</th></tr></thead>
+  <tbody id="us_rows"><tr><td colspan="12" class="hint">打开页签后加载</td></tr></tbody>
  </table></div>
 </div>
 <div id="t_ab" style="display:none">
@@ -164,9 +251,17 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
    <div class="k">运行方式</div><div>仅监听本机 127.0.0.1</div>
    <div class="k">开源许可</div><div><a id="ab_license" href="https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a></div>
    <div class="k">版权所有</div><div id="ab_copyright">Copyright (C) 2026 Yatsuki Renka</div>
-  </div>
-  <div class="notice" id="ab_privacy">配置、密钥、会话和统计均保存在本地;应用不包含遥测上传。</div>
-  <p class="hint">本程序不提供任何担保。你可以按照 GNU Affero General Public License v3.0 的条款重新分发和/或修改本程序；通过网络提供修改版服务时，须向相应用户提供完整对应源码。</p>
+   </div>
+   <div class="notice" id="ab_privacy">配置、密钥、会话和统计均保存在本地;应用不包含遥测上传。</div>
+   <div class="updatebox">
+    <div class="updatehead"><b>软件更新</b><span class="hint" id="up_status">尚未检查</span>
+     <button class="sec" id="up_check" onclick="checkUpdate()">检查更新</button>
+     <button id="up_apply" onclick="applyUpdate()" hidden>下载并更新</button></div>
+    <div class="updatenotes markdown" id="up_notes"></div>
+    <a class="updatelink" id="up_release" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a>
+    <div class="hint" style="margin-top:8px">只在点击后连接 GitHub。更新器仅替换受管程序文件；配置、密钥、会话、导出、日志和自定义素材不会被上传或覆盖。</div>
+   </div>
+   <p class="hint">本程序不提供任何担保。你可以按照 GNU Affero General Public License v3.0 的条款重新分发和/或修改本程序；通过网络提供修改版服务时，须向相应用户提供完整对应源码。</p>
   <div class="aboutlinks">
    <a href="https://github.com/YatsukiRenka/rp-arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
    <a href="https://github.com/YatsukiRenka/rp-arena/blob/main/README.md" target="_blank" rel="noopener noreferrer">使用说明</a>
@@ -186,21 +281,60 @@ button.sec{background:var(--input-bd);color:var(--fg)}button.warn{background:var
 <script>
 let S=[],CFG=null,PROFS=null;
 const $=id=>document.getElementById(id);
-function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');}
+function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;')
+ .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function textLen(s){return [...String(s||'')].length;}
 function estTokens(s){return Math.ceil(textLen(s)/2);}
-function md(s){/* 轻量 markdown:代码块/行内码/标题/粗斜体/引用/列表/分隔线 */
- s=esc(s);
- s=s.replace(/```\w*\n?([\s\S]*?)```/g,(_,c)=>'<pre>'+c.replace(/\n$/,'')+'</pre>');
- s=s.replace(/`([^`\n]+)`/g,'<code>$1</code>');
- s=s.replace(/^#{1,6} +(.+)$/gm,'<span class="mdh">$1</span>');
- s=s.replace(/\*\*\*([^*\n]+)\*\*\*/g,'<b><i>$1</i></b>');
- s=s.replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>');
- s=s.replace(/(^|[^\w*])\*([^*\n]+)\*(?![\w*])/g,'$1<i>$2</i>');
- s=s.replace(/^&gt; ?(.*)$/gm,'<blockquote>$1</blockquote>');
- s=s.replace(/^( *)[-*] +/gm,'$1• ');
- s=s.replace(/^-{3,}$/gm,'<hr>');
- return s;}
+function safeHref(raw){
+ try{const u=new URL(String(raw).trim());return u.protocol=='http:'||u.protocol=='https:'?u.href:null;}
+ catch(e){return null;}}
+function inlineMd(value){
+ const stash=[];
+ const hold=html=>`\uE000${stash.push(html)-1}\uE001`;
+ let text=String(value??'').replace(/[\uE000\uE001]/g,'');
+ text=text.replace(/`([^`\n]+)`/g,(_,code)=>hold(`<code>${esc(code)}</code>`));
+ text=text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/gi,(all,label,href)=>{
+  const safe=safeHref(href);
+  return safe?hold(`<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`):all;});
+ text=text.replace(/<(https?:\/\/[^>\s]+)>/gi,(all,href)=>{
+  const safe=safeHref(href);
+  return safe?hold(`<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(href)}</a>`):all;});
+ text=esc(text);
+ text=text.replace(/~~([^~\n]+)~~/g,'<del>$1</del>');
+ text=text.replace(/\*\*\*([^*\n]+)\*\*\*/g,'<strong><em>$1</em></strong>');
+ text=text.replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
+ text=text.replace(/(^|[^\w*])\*([^*\n]+)\*(?![\w*])/g,'$1<em>$2</em>');
+ return text.replace(/\uE000(\d+)\uE001/g,(_,i)=>stash[Number(i)]||'');}
+function md(value){/* 逐行解析，未闭合代码块也能在流式输出中即时显示 */
+ const lines=String(value??'').replace(/\r\n?/g,'\n').split('\n');
+ let out='',inCode=false,code=[];
+ const flushCode=()=>{out+=`<pre><code>${esc(code.join('\n'))}</code></pre>`;code=[];};
+ for(const line of lines){
+  if(/^\s*```/.test(line)){
+   if(inCode){flushCode();inCode=false;}else inCode=true;
+   continue;
+  }
+  if(inCode){code.push(line);continue;}
+  let m;
+  if(!line.trim()){out+='<div class="mdblank"></div>';continue;}
+  if((m=line.match(/^(#{1,6})\s+(.+)$/))){
+   const level=m[1].length;out+=`<div class="mdh mdh${level}">${inlineMd(m[2])}</div>`;
+  }else if(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)){
+   out+='<hr>';
+  }else if((m=line.match(/^\s*>\s?(.*)$/))){
+   out+=`<blockquote>${inlineMd(m[1])}</blockquote>`;
+  }else if((m=line.match(/^(\s*)[-+*]\s+(.+)$/))){
+   const pad=Math.min(m[1].replace(/\t/g,'    ').length,12)*12;
+   out+=`<div class="mdli" style="padding-left:${pad}px"><span class="mdmark">•</span><span>${inlineMd(m[2])}</span></div>`;
+  }else if((m=line.match(/^(\s*)(\d+)[.)]\s+(.+)$/))){
+   const pad=Math.min(m[1].replace(/\t/g,'    ').length,12)*12;
+   out+=`<div class="mdli" style="padding-left:${pad}px"><span class="mdmark">${m[2]}.</span><span>${inlineMd(m[3])}</span></div>`;
+  }else{
+   out+=`<div class="mdline">${inlineMd(line)}</div>`;
+  }
+ }
+ if(inCode)flushCode();
+ return out;}
 async function post(u,b){return (await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})).json();}
 
 async function refresh(){
@@ -250,8 +384,29 @@ function chModels(chId){const ch=CFG.channels.find(c=>c.id==chId);return (ch&&ch
 function cardH(){return ((CFG.ui||{}).card_height)||540;}
 
 function applyGrid(){
- const g=$('grid');const cols=((CFG.ui||{}).columns)||0;
- g.style.gridTemplateColumns=cols>0?`repeat(${cols},1fr)`:'repeat(auto-fill,minmax(420px,1fr))';}
+ const g=$('grid');if(!g)return;
+ const requested=Number((((CFG||{}).ui||{}).columns)||0);
+ const width=Math.max(document.documentElement.clientWidth||window.innerWidth||360,280);
+ const available=Math.max(width-20,240);
+ const fit=Math.max(1,Math.floor((available+10)/370));
+ const cols=requested>0?Math.min(requested,fit):fit;
+ g.style.gridTemplateColumns=`repeat(${cols},minmax(0,1fr))`;}
+let GRID_RESIZE_FRAME=0;
+addEventListener('resize',()=>{
+ cancelAnimationFrame(GRID_RESIZE_FRAME);
+ GRID_RESIZE_FRAME=requestAnimationFrame(applyGrid);});
+
+function messageFootHtml(s,m,k){
+ const u=m.meta&&m.meta.usage;
+ let foot=`<div class="mfoot"><button class="mcopy" title="复制原文" onclick="copyMsg('${s.id}',${k},this)">⧉</button><span style="flex:1"></span>`;
+ if(m.role!='user'){
+  const tok=u?(u.in+u.out+(u.think||0))+' tok':'~'+estTokens(m.content)+' tok';
+  const ms=m.meta&&m.meta.ms!=null?' · '+(m.meta.ms/1000).toFixed(1)+'s':'';
+  foot+=`<span class="mmeta" title="点击查看明细" onclick="metaPop('${s.id}',${k},this)">${tok}${ms}</span>`;
+ }
+ return foot+'</div>';}
+function messageHtml(s,m,k){
+ return `<div class="${m.role=='user'?'u':'a'}"><div class="markdown">${md(m.content)}</div>${messageFootHtml(s,m,k)}</div>`;}
 
 function cardHtml(s,i){
  const models=[...new Set([s.model,...chModels(s.channel)].filter(Boolean))];
@@ -269,16 +424,7 @@ function cardHtml(s,i){
   <button class="sec" title="参数" onclick="openParams('${s.id}')">⚙</button>
   <button class="warn" title="删除卡片" onclick="delCard('${s.id}')">✕</button>
  </div><div class="hist" id="h_${s.id}">`;
- s.messages.forEach((m,k)=>{
-  const u=m.meta&&m.meta.usage;
-  let foot=`<div class="mfoot"><button class="mcopy" title="复制原文" onclick="copyMsg('${s.id}',${k},this)">⧉</button><span style="flex:1"></span>`;
-  if(m.role!='user'){
-   const tok=u?(u.in+u.out+(u.think||0))+' tok':'~'+estTokens(m.content)+' tok';
-   const ms=m.meta&&m.meta.ms!=null?' · '+(m.meta.ms/1000).toFixed(1)+'s':'';
-   foot+=`<span class="mmeta" title="点击查看明细" onclick="metaPop('${s.id}',${k},this)">${tok}${ms}</span>`;
-  }
-  foot+='</div>';
-  h+=`<div class="${m.role=='user'?'u':'a'}"><div>${md(m.content)}</div>${foot}</div>`;});
+ s.messages.forEach((m,k)=>{h+=messageHtml(s,m,k);});
  if(s.err)h+=`<div class="a err">${esc(s.err)}</div>`;
  h+=`</div><div class="row"><textarea id="in_${s.id}"></textarea><button onclick="send('${s.id}')">发送</button></div>`;
  return h;}
@@ -357,41 +503,67 @@ async function saveParams(id){
  $('c_'+id).querySelector('.pop')?.remove();}
 
 /* ---------- 发送(SSE 流式) ---------- */
+const ACTIVE_SENDS=new Set();
 async function send(id,text){
- const ta=$('in_'+id);const t=(text!==undefined?text:ta.value).trim();if(!t)return;
- const card=$('c_'+id);card?.classList.add('busy');
+ const ta=$('in_'+id);const t=(text!==undefined?text:(ta?.value||'')).trim();
+ if(!t||ACTIVE_SENDS.has(id))return;
+ ACTIVE_SENDS.add(id);
+ const card=$('c_'+id);card?.classList.add('busy');card?.setAttribute('aria-busy','true');
  const hist=$('h_'+id);
- const ud=document.createElement('div');ud.className='u';ud.textContent=t;hist.appendChild(ud);
- const ad=document.createElement('div');ad.className='a live';ad.textContent='';hist.appendChild(ad);
+ const ud=document.createElement('div');ud.className='u';
+ ud.innerHTML=`<div class="markdown">${md(t)}</div>`;hist.appendChild(ud);
+ const ad=document.createElement('div');ad.className='a live';ad.setAttribute('aria-live','polite');
+ const liveBody=document.createElement('div');liveBody.className='markdown';ad.appendChild(liveBody);hist.appendChild(ad);
  hist.scrollTop=hist.scrollHeight;
  if(text===undefined&&ta)ta.value='';
- let retries=[],fatal=null,doneOk=false,res=null;
+ let retries=[],fatal=null,doneOk=false,doneMessage=null,res=null,liveText='',paintQueued=false;
+ const paint=()=>{
+  paintQueued=false;if(!ad.isConnected)return;
+  liveBody.innerHTML=md(liveText);hist.scrollTop=hist.scrollHeight;};
+ const queuePaint=()=>{
+  if(paintQueued)return;paintQueued=true;requestAnimationFrame(paint);};
  try{
-  res=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text:t})});
-  const reader=res.body.getReader();const dec=new TextDecoder();let buf='';
-  while(true){
-   const {done,value}=await reader.read();if(done)break;
+   res=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text:t})});
+   if(!res.body)throw new Error('响应正文不可读取');
+   const reader=res.body.getReader();const dec=new TextDecoder();let buf='';
+   while(true){
+    const {done,value}=await reader.read();if(done)break;
    buf+=dec.decode(value,{stream:true});
    let idx;
    while((idx=buf.indexOf('\n\n'))>=0){
     const line=buf.slice(0,idx).trim();buf=buf.slice(idx+2);
-    if(!line.startsWith('data:'))continue;
-    const d=JSON.parse(line.slice(5));
-    if(d.t=='d'){ad.textContent+=d.text;hist.scrollTop=hist.scrollHeight;}
-    else if(d.t=='retry'){retries.push('重试'+d.n+': '+d.error);ad.textContent+='\n[重试'+d.n+':'+d.error+']\n';}
-    else if(d.t=='e'){fatal=d.error;}
-    else if(d.t=='done'){doneOk=true;}
-   }}
- }catch(e){fatal='连接中断: '+e;}
+     if(!line.startsWith('data:'))continue;
+     const d=JSON.parse(line.slice(5));
+     if(d.t=='d'){liveText+=d.text;queuePaint();}
+     else if(d.t=='retry'){
+      retries.push('重试'+d.n+': '+d.error);
+      liveText+='\n[重试'+d.n+': '+d.error+']\n';queuePaint();}
+     else if(d.t=='e'){fatal=d.error;}
+     else if(d.t=='done'){doneOk=true;doneMessage=d.message||null;}
+    }
+    if(doneOk||fatal)break;
+   }
+  }catch(e){fatal='连接中断: '+e;}
+ paint();
  if(!doneOk&&!fatal)fatal='服务端无有效响应(HTTP '+(res?res.status:'?')+'),详见 logs/ 下日志';
- card?.classList.remove('busy');
+ ACTIVE_SENDS.delete(id);
+ card?.classList.remove('busy');card?.removeAttribute('aria-busy');
  ad.classList.remove('live');
- /* 只刷新本卡片数据;失败信息记在 s.err,随卡片重绘保留显示,下次发送成功才清除 */
- const all=await (await fetch('/api/sessions')).json();
  const i=S.findIndex(x=>x.id==id);
- if(i>=0){S[i]=all.find(x=>x.id==id)||S[i];
-  S[i].err=fatal?('[失败] '+fatal+(retries.length?'\n'+retries.join('\n'):'')):null;
-  renderCard(i);}}
+ if(doneOk&&doneMessage&&i>=0){
+  S[i].messages=[...(S[i].messages||[]),{role:'user',content:t},doneMessage];
+  S[i].err=null;renderCard(i);return;
+ }
+ /* 兼容旧服务端和失败路径;失败信息随卡片重绘保留,下次成功才清除 */
+ try{
+  const all=await (await fetch('/api/sessions')).json();
+  if(i>=0){S[i]=all.find(x=>x.id==id)||S[i];
+   S[i].err=fatal?('[失败] '+fatal+(retries.length?'\n'+retries.join('\n'):'')):null;
+   renderCard(i);}
+ }catch(e){
+  if(i>=0)S[i].err='[失败] '+(fatal||'无法刷新会话')+'; '+String(e);
+  ad.classList.add('err');liveText+='\n['+(fatal||'无法刷新会话')+']';paint();
+ }}
 function broadcast(){const t=$('bc').value.trim();if(!t)return;for(const s of S)send(s.id,t);$('bc').value='';}
 async function undo(id){await post('/api/undo',{id});
  const all=await (await fetch('/api/sessions')).json();
@@ -402,8 +574,14 @@ async function undoAll(){if(!confirm('对所有卡片撤回最近一轮?'))retur
  await Promise.all(S.map(s=>post('/api/undo',{id:s.id})));refresh();}
 async function resetAll(){if(!confirm('清空所有卡片的对话历史?'))return;
  await Promise.all(S.map(s=>post('/api/reset',{id:s.id})));refresh();}
-async function doExport(){const r=await (await fetch('/api/export',{method:'POST'})).json();
- alert('已合并导出 '+r.sessions+' 个会话 / '+r.groups+' 个对照组:\n'+(r.file||r.dir));}
+function doExport(){
+ /* 锚点导航下载:附件响应由浏览器(或 IDM 等下载器)接管,文件名取自
+    Content-Disposition;fetch+blob 会被下载器拦截成空响应,不可用。
+    时间戳随点击生成并放进 URL,下载器重新请求时文件名保持一致 */
+ const d=new Date(),p=n=>String(n).padStart(2,'0');
+ const ts=`${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+ const a=document.createElement('a');a.href='/api/export?ts='+ts;
+ document.body.appendChild(a);a.click();a.remove();}
 async function copyMsg(id,k,btn){
  const s=S.find(x=>x.id==id);if(!s)return;
  try{await navigator.clipboard.writeText(s.messages[k].content);}
@@ -416,9 +594,13 @@ function metaPop(id,k,el){
  const L=[];
  if(u){L.push('输入 tokens: '+u.in);L.push('输出 tokens: '+u.out);
   if(u.think)L.push('思考 tokens: '+u.think);
-  L.push('合计: '+(u.in+u.out+(u.think||0)));L.push('来源: 上游 usage 统计');}
- else{L.push('输出估算: ~'+estTokens(m.content)+' tok(按字符数/2)');
-  L.push('来源: 本地估算,上游未返回 usage');}
+  if(u.cache_creation!=null||u.cache_read!=null){
+   L.push('缓存创建 tokens: '+(u.cache_creation||0));
+   L.push('缓存命中 tokens: '+(u.cache_read||0));
+   L.push('缓存命中率: '+(u.in?((u.cache_read||0)*100/u.in).toFixed(1):'0.0')+'%');
+  }
+  L.push('合计: '+(u.in+u.out+(u.think||0)));}
+ else L.push('输出估算: ~'+estTokens(m.content)+' tok(按字符数/2)');
  if(meta.ms!=null)L.push('总耗时: '+(meta.ms/1000).toFixed(2)+'s');
  if(meta.first_ms!=null)L.push('首字延迟: '+(meta.first_ms/1000).toFixed(2)+'s');
  L.push('正文字符: '+textLen(m.content));
@@ -445,27 +627,61 @@ function tab(t){for(const el of document.querySelectorAll('.tab'))el.classList.t
 
 const NUM=new Intl.NumberFormat('zh-CN');
 function fmtNum(v){return NUM.format(Number(v)||0);}
-function fmtMs(v){if(v==null)return '—';return v<1000?fmtNum(v)+' ms':(v/1000).toFixed(1)+' s';}
-async function loadUsage(){
- const rows=$('us_rows');rows.innerHTML='<tr><td colspan="8" class="hint">统计中…</td></tr>';
- try{
-  const data=await (await fetch('/api/usage')).json(),s=data.summary||{};
-  $('us_profile').textContent='方案: '+(data.profile||'default');
-  $('us_replies').textContent=fmtNum(s.replies);
-  $('us_known').textContent=fmtNum(s.known_tokens);
-  $('us_known_sub').textContent=`输入 ${fmtNum(s.input_tokens)} · 输出 ${fmtNum(s.output_tokens)} · 思考 ${fmtNum(s.thinking_tokens)}`;
-  $('us_est').textContent='~'+fmtNum(s.estimated_output_tokens);
-  $('us_coverage').textContent=(Number(s.usage_coverage)||0).toFixed(1)+'%';
-  $('us_avg').textContent=fmtMs(s.avg_ms);
-  const list=data.sessions||[];
-  rows.innerHTML=list.length?list.map(r=>`<tr>
-   <td>#${esc(String(r.session||''))}</td><td>${esc(String(r.channel||''))}</td>
-   <td>${esc(String(r.model||''))}</td><td>${esc(String(r.prompt||''))}</td>
-   <td>${fmtNum(r.replies)}</td><td>${fmtNum(r.known_tokens)}</td>
-   <td>~${fmtNum(r.estimated_output_tokens)}</td><td>${fmtMs(r.avg_ms)}</td></tr>`).join('')
-   :'<tr><td colspan="8" class="hint">当前方案没有卡片</td></tr>';
- }catch(e){rows.innerHTML=`<tr><td colspan="8" class="err">统计加载失败: ${esc(String(e))}</td></tr>`;}
+function syncUsageProfiles(names,selected){
+ const el=$('us_scope');if(!el)return;
+ const unique=[...new Set((names||[]).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
+ const wanted=selected==null?(el.value||'*'):selected;
+ el.innerHTML='<option value="*">全部方案</option>'+unique.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');
+ el.value=[...el.options].some(o=>o.value==wanted)?wanted:'*';
 }
+function clearUsageDates(){$('us_start').value='';$('us_end').value='';loadUsage();}
+function usageTime(r){
+ const t=String(r.timestamp||'');
+ const short=t.length>=19?t.slice(5,19).replace('T',' '):t;
+ return (r.approx_date?'≈':'')+short;}
+function usageCell(v,estimated){
+ if(v==null)return '—';
+ return (estimated?'~':'')+fmtNum(v);}
+async function loadUsage(){
+ const rows=$('us_rows');rows.innerHTML='<tr><td colspan="12" class="hint">统计中…</td></tr>';
+ try{
+  const scope=$('us_scope').value||'*',start=$('us_start').value,end=$('us_end').value;
+  if(start&&end&&start>end)throw new Error('开始日期不能晚于结束日期');
+  const q=new URLSearchParams({profile:scope});if(start)q.set('start',start);if(end)q.set('end',end);
+  const res=await fetch('/api/usage?'+q),data=await res.json();
+  if(!res.ok||data.ok===false)throw new Error(data.error||('HTTP '+res.status));
+  const s=data.summary||{};
+  syncUsageProfiles(data.profiles||[],data.profile||scope);
+  const range=(data.start_date||data.end_date)
+   ?`${data.start_date||'最早'} 至 ${data.end_date||'今天'}`:'全部日期';
+  $('us_profile').textContent=`${data.profile=='*'?'全部方案':'方案: '+data.profile} · ${range}`
+   +(data.events_truncated?` · 仅显示最近 ${fmtNum((data.events||[]).length)} 条(另有 ${fmtNum(data.events_truncated)} 条较早记录计入汇总)`:'');
+  $('us_requests').textContent=fmtNum(s.requests??s.replies);
+  $('us_input').textContent=fmtNum(s.input_tokens);
+  $('us_output').textContent=fmtNum(s.output_tokens);
+  $('us_cache_creation').textContent=fmtNum(s.cache_creation_tokens);
+  $('us_cache_read').textContent=fmtNum(s.cache_read_tokens);
+  $('us_cache_rate').textContent=(Number(s.cache_hit_rate)||0).toFixed(1)+'%';
+  const list=data.events||[];
+  rows.innerHTML=list.length?list.map(r=>`<tr>
+   <td>${esc(usageTime(r))}</td><td>${esc(String(r.profile||''))}</td><td>#${esc(String(r.session||''))}</td>
+   <td>${esc(String(r.channel||'')||'—')}</td><td>${esc(String(r.model||'')||'—')}</td><td>${esc(String(r.prompt||'')||'—')}</td>
+   <td>${usageCell(r.estimated?null:r.input_tokens)}</td>
+   <td>${r.estimated?usageCell(r.estimated_output_tokens,true):usageCell(r.output_tokens)}</td>
+   <td>${usageCell(r.estimated?null:r.thinking_tokens)}</td>
+   <td>${usageCell(r.cache_creation_tokens)}</td><td>${usageCell(r.cache_read_tokens)}</td>
+   <td>${r.elapsed_ms!=null?(r.elapsed_ms/1000).toFixed(1)+'s':'—'}</td></tr>`).join('')
+   :'<tr><td colspan="12" class="hint">该方案与日期区段没有用量记录</td></tr>';
+ }catch(e){rows.innerHTML=`<tr><td colspan="12" class="err">统计加载失败: ${esc(String(e.message||e))}</td></tr>`;}
+}
+async function resetUsage(){
+ if(!confirm('清空全部方案的所有用量统计记录?\n此操作不可恢复,不影响对话历史与配置。'))return;
+ try{
+  const res=await fetch('/api/usage/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const data=await res.json();
+  if(!res.ok||data.ok===false)throw new Error(data.error||('HTTP '+res.status));
+  loadUsage();
+ }catch(e){alert('清空失败: '+String(e.message||e));}}
 async function loadAbout(){
  try{
   const data=await (await fetch('/api/about')).json();
@@ -479,7 +695,72 @@ async function loadAbout(){
   $('ab_privacy').textContent=data.local_only&&data.telemetry===false
    ?'配置、密钥、会话和统计均保存在本地;应用仅监听本机且不包含遥测上传。'
    :'请检查当前实例的网络与遥测配置。';
- }catch(e){$('ab_version').textContent='信息加载失败';}
+  }catch(e){$('ab_version').textContent='信息加载失败';}
+}
+
+let UPDATE_INFO=null;
+function fmtBytes(v){
+ const n=Number(v)||0;if(!n)return '未知大小';
+ if(n<1024)return n+' B';if(n<1024*1024)return (n/1024).toFixed(1)+' KB';
+ return (n/1024/1024).toFixed(1)+' MB';}
+async function checkUpdate(){
+ const btn=$('up_check'),status=$('up_status'),apply=$('up_apply'),notes=$('up_notes'),link=$('up_release');
+ btn.disabled=true;apply.hidden=true;status.textContent='正在连接 GitHub…';
+ notes.innerHTML='';notes.style.display='none';link.style.display='none';
+ try{
+  const response=await fetch('/api/update/check',{cache:'no-store'}),data=await response.json();
+  if(!response.ok||!data.ok)throw new Error(data.error||'检查失败');
+  UPDATE_INFO=data;
+  link.href=data.release_url||'#';link.style.display='inline-block';
+  if(data.notes){notes.innerHTML=md(data.notes);notes.style.display='block';}
+  if(data.available){
+   status.textContent=`发现 v${data.latest_version} · ${fmtBytes(data.asset_size)}`;
+   apply.hidden=false;apply.disabled=!data.can_apply;
+   if(!data.can_apply)status.textContent+=` · Release 缺少可校验安装包`;
+  }else if(data.ahead){
+   status.textContent=`当前 v${data.current_version} 高于最新 Release v${data.latest_version}`;
+  }else{
+   status.textContent=`当前 v${data.current_version} 已是最新版`;
+  }
+ }catch(e){UPDATE_INFO=null;status.textContent='检查失败: '+String(e.message||e);}
+ finally{btn.disabled=false;}
+}
+async function applyUpdate(){
+ if(!UPDATE_INFO||!UPDATE_INFO.available||!UPDATE_INFO.can_apply)return;
+ const target=UPDATE_INFO.latest_version,btn=$('up_apply'),check=$('up_check'),status=$('up_status');
+ if(!confirm(`更新到 v${target}?\n\n当前设置会先保存，服务随后重启；程序文件会自动备份，健康检查失败时自动回滚。`))return;
+ btn.disabled=true;check.disabled=true;status.textContent='正在保存配置并下载更新…';
+ try{
+  const saved=await post('/api/config',CFG);
+  if(!saved.ok)throw new Error('保存配置失败: '+(saved.error||'未知错误'));
+  const response=await fetch('/api/update/apply',{
+   method:'POST',headers:{'Content-Type':'application/json','X-RP-Arena-Update':'1'},body:'{}'});
+  const data=await response.json();
+  if(!response.ok||!data.ok)throw new Error(data.error||'更新启动失败');
+  status.textContent=`v${target} 已下载并校验，正在重启…`;
+  waitForUpdatedVersion(target);
+ }catch(e){
+  status.textContent='更新失败: '+String(e.message||e);btn.disabled=false;check.disabled=false;
+ }
+}
+async function waitForUpdatedVersion(target){
+ const status=$('up_status');
+ await new Promise(resolve=>setTimeout(resolve,1800));
+ for(let i=0;i<60;i++){
+  try{
+   const response=await fetch('/api/about?update_poll='+Date.now(),{cache:'no-store'});
+   if(response.ok){
+    const data=await response.json();
+    if(data.version==target){
+     status.textContent=`已更新到 v${target}，正在刷新页面…`;
+     location.replace('/?updated='+Date.now());return;
+    }
+   }
+  }catch(e){}
+  await new Promise(resolve=>setTimeout(resolve,1500));
+ }
+ status.textContent='未能自动确认更新结果，请查看更新窗口或 .updates/updater.log 后手动刷新。';
+ $('up_check').disabled=false;
 }
 
 let CH_OPEN={};

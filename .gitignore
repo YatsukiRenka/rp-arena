@@ -1,10 +1,14 @@
-# 密钥与本地数据
+# 密钥与本地数据(data/ 为当前布局,其余为旧版顶层遗留)
+data/
 config.json
 configs/
 state/
+usage/
 exports/
 logs/
+assets/
 server.log
+.updates/
 
 # Python
 __pycache__/

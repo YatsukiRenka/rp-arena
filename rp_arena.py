@@ -4,7 +4,7 @@
 """RP Arena —— 多模型角色扮演并行测试台
 
   pip install flask requests
-  python rp_arena.py [config.json]
+  python rp_arena.py [config.json]   # 缺省用 data/config.json,运行期数据集中在 data/
   浏览器打开 http://127.0.0.1:7860 ,右上角「设置」可视化配置渠道/提示词。
 
 渠道协议:
@@ -16,23 +16,46 @@
 思维预算:off/low/medium/high/custom(tokens),按协议映射(openai=reasoning_effort,
 anthropic=thinking.budget_tokens,gemini=thinkingConfig.thinkingBudget)。
 """
-import csv, json, os, re, sys, time, threading
+import csv, datetime as dt, hashlib, io, json, os, re, shutil, subprocess, sys, time, threading, uuid
+import zipfile
 import logging
 from logging.handlers import RotatingFileHandler
-from flask import Flask, request, jsonify, Response
+from flask import Flask, request, jsonify, Response, send_file
 import requests
 
+sys.dont_write_bytecode = True
 APP_VERSION = '1.1.2'
 HERE = os.path.dirname(os.path.abspath(__file__))
-CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'config.json')
-STATE_DIR = os.path.join(HERE, 'state')
-EXPORT_DIR = os.path.join(HERE, 'exports')
-LOG_DIR = os.path.join(HERE, 'logs')
-PROF_DIR = os.path.join(HERE, 'configs')   # 命名的整套配置方案(游戏卡)快照
+DATA_DIR = os.path.join(HERE, 'data')   # 全部运行期数据集中在这里,顶层只留程序与文档
+
+def migrate_data_layout(root=None, data_dir=None):
+    """把旧版摊在顶层的运行数据整体搬进 data/;新旧同时存在时不合并、保留旧目录。"""
+    root = root or HERE
+    data_dir = data_dir or os.path.join(root, 'data')
+    os.makedirs(data_dir, exist_ok=True)
+    for name in ('config.json', 'configs', 'state', 'usage', 'logs'):
+        old = os.path.join(root, name)
+        new = os.path.join(data_dir, name)
+        if os.path.exists(old) and not os.path.exists(new):
+            shutil.move(old, new)
+
+migrate_data_layout()
+CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(DATA_DIR, 'config.json')
+STATE_DIR = os.path.join(DATA_DIR, 'state')
+LOG_DIR = os.path.join(DATA_DIR, 'logs')
+PROF_DIR = os.path.join(DATA_DIR, 'configs')   # 命名的整套配置方案(游戏卡)快照
+USAGE_DIR = os.path.join(DATA_DIR, 'usage')
+USAGE_PATH = os.path.join(USAGE_DIR, 'events.jsonl')
+USAGE_MIGRATION_PATH = os.path.join(USAGE_DIR, '.state-migration-v1.json')
+USAGE_RESET_PATH = os.path.join(USAGE_DIR, '.reset.json')
+UPDATE_DIR = os.path.join(HERE, '.updates')
+UPDATE_REPO = 'YatsukiRenka/rp-arena'
+UPDATE_API = f'https://api.github.com/repos/{UPDATE_REPO}/releases/latest'
+UPDATE_MAX_BYTES = 100 * 1024 * 1024
 os.makedirs(STATE_DIR, exist_ok=True)
-os.makedirs(EXPORT_DIR, exist_ok=True)
 os.makedirs(LOG_DIR, exist_ok=True)
 os.makedirs(PROF_DIR, exist_ok=True)
+os.makedirs(USAGE_DIR, exist_ok=True)
 
 LOG = logging.getLogger('rp_arena')
 LOG.setLevel(logging.INFO)
@@ -72,15 +95,20 @@ def strip_think(text):
     return text.strip()
 
 CFG_LOCK = threading.Lock()
+USAGE_LOCK = threading.RLock()
+UPDATE_LOCK = threading.Lock()
+UPDATE_BUSY = False
 CC_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
 THINK_BUDGETS = {'low': 2048, 'medium': 8192, 'high': 16384}
 
 def load_cfg():
-    return json.load(open(CFG_PATH, encoding='utf-8'))
+    with open(CFG_PATH, encoding='utf-8') as handle:
+        return json.load(handle)
 
 def save_cfg(cfg):
     with CFG_LOCK:
-        json.dump(cfg, open(CFG_PATH, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        with open(CFG_PATH, 'w', encoding='utf-8') as handle:
+            json.dump(cfg, handle, ensure_ascii=False, indent=1)
 
 def by_id(items, iid):
     for x in items:
@@ -151,11 +179,116 @@ def think_of(params):
 
 # ---------- 三协议调用(统一产出文本增量迭代器;末尾可产出 {'usage':...} 统计) ----------
 
-def _usage(i, o, think=None):
-    d = {'in': int(i or 0), 'out': int(o or 0)}
-    if think:
-        d['think'] = int(think)
+def _token_count(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+def _usage_field(data, *keys):
+    """读取第一个实际出现的 token 字段；None 表示上游没有提供该指标。"""
+    if not isinstance(data, dict):
+        return None
+    for key in keys:
+        if key in data and data[key] is not None:
+            return _token_count(data[key])
+    return None
+
+def _usage(i, o, think=None, cache_creation=None, cache_read=None):
+    d = {'in': _token_count(i), 'out': _token_count(o)}
+    if think is not None:
+        d['think'] = _token_count(think)
+    if cache_creation is not None or cache_read is not None:
+        d['cache_creation'] = _token_count(cache_creation)
+        d['cache_read'] = _token_count(cache_read)
     return d
+
+def _debug_usage(provider, channel, model, raw, normalized):
+    """Debug 日志只记录上游 usage 元数据，不记录提示词、正文或密钥。"""
+    if not LOG.isEnabledFor(logging.DEBUG):
+        return
+    try:
+        raw_text = json.dumps(
+            raw, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+        )
+    except (TypeError, ValueError):
+        raw_text = repr(raw)
+    LOG.debug(
+        'upstream usage provider=%s channel=%s model=%s raw=%s normalized=%s',
+        provider, channel, model, raw_text, normalized,
+    )
+
+def _openai_usage(data):
+    """兼容 OpenAI 标准字段及常见中转的 cache hit/miss 扩展字段。"""
+    data = data or {}
+    prompt_details = data.get('prompt_tokens_details') or data.get('input_tokens_details') or {}
+    cache_read = _usage_field(prompt_details, 'cached_tokens', 'cache_read_tokens')
+    if cache_read is None:
+        cache_read = _usage_field(
+            data, 'cache_read_input_tokens', 'prompt_cache_hit_tokens',
+            'cache_hit_tokens', 'cached_tokens',
+        )
+    cache_creation = _usage_field(
+        prompt_details, 'cache_creation_tokens', 'cache_write_tokens',
+    )
+    if cache_creation is None:
+        cache_creation = _usage_field(
+            data, 'cache_creation_input_tokens', 'cache_creation_tokens',
+            'cache_write_tokens',
+        )
+    completion_details = (
+        data.get('completion_tokens_details') or data.get('output_tokens_details') or {}
+    )
+    prompt_tokens = _token_count(data.get('prompt_tokens', data.get('input_tokens')))
+    # anthropic 语义的 cache_creation 不含在 prompt_tokens 内，并入总输入；
+    # 标准 OpenAI 的 cached_tokens 已含在 prompt_tokens 内，不再累加。
+    if cache_creation:
+        prompt_tokens += _token_count(cache_creation)
+    return _usage(
+        prompt_tokens,
+        data.get('completion_tokens', data.get('output_tokens')),
+        _usage_field(completion_details, 'reasoning_tokens'),
+        cache_creation,
+        cache_read,
+    )
+
+def _anthropic_usage(data):
+    """Anthropic 的 input_tokens 不含 cache creation/read，先归一为总输入。"""
+    data = data or {}
+    cache_creation = _usage_field(data, 'cache_creation_input_tokens')
+    cache_read = _usage_field(data, 'cache_read_input_tokens')
+    input_tokens = _token_count(data.get('input_tokens'))
+    input_tokens += _token_count(cache_creation) + _token_count(cache_read)
+    return _usage(
+        input_tokens,
+        data.get('output_tokens'),
+        cache_creation=cache_creation,
+        cache_read=cache_read,
+    )
+
+def _gemini_usage(data):
+    """promptTokenCount 已含 cachedContent;中转扩展的 cache creation 不含在内，并入总输入。"""
+    data = data or {}
+    cache_creation = _usage_field(
+        data, 'cacheCreationTokenCount', 'cacheWriteTokenCount',
+        'cache_creation_token_count', 'cache_write_token_count',
+    )
+    prompt_tokens = _token_count(
+        data.get('promptTokenCount', data.get('prompt_token_count'))
+    )
+    if cache_creation:
+        prompt_tokens += _token_count(cache_creation)
+    return _usage(
+        prompt_tokens,
+        data.get('candidatesTokenCount', data.get('candidates_token_count')),
+        data.get('thoughtsTokenCount', data.get('thoughts_token_count')),
+        cache_creation,
+        _usage_field(
+            data, 'cachedContentTokenCount', 'cacheReadTokenCount',
+            'cached_content_token_count', 'cache_read_token_count',
+            'totalCachedTokens', 'total_cached_tokens',
+        ),
+    )
 
 def sse_lines(resp):
     for raw in resp.iter_lines(decode_unicode=False):
@@ -185,7 +318,18 @@ def call_openai(ch, model, params, system, messages, stream):
     headers = {'Authorization': f"Bearer {ch['api_key']}", 'Content-Type': 'application/json'}
     if stream:
         payload['stream'] = True
+        payload['stream_options'] = {'include_usage': True}
         r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if (r.status_code in (400, 422)
+                and any(key in r.text.lower() for key in ('stream_options', 'include_usage'))):
+            # 少数旧中转不认识 stream_options；保持调用兼容，但该次流可能没有 usage。
+            close = getattr(r, 'close', None)
+            if close:
+                close()
+            payload.pop('stream_options', None)
+            LOG.info('openai channel=%s does not support stream_options.include_usage, retrying',
+                     ch.get('id', ''))
+            r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
         if r.status_code != 200:
             raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
         def gen():
@@ -193,8 +337,8 @@ def call_openai(ch, model, params, system, messages, stream):
             for d in sse_lines(r):
                 u = d.get('usage')
                 if u:
-                    usage = _usage(u.get('prompt_tokens'), u.get('completion_tokens'),
-                                   (u.get('completion_tokens_details') or {}).get('reasoning_tokens'))
+                    usage = _openai_usage(u)
+                    _debug_usage('openai', ch.get('id', ''), model, u, usage)
                 try:
                     delta = d['choices'][0]['delta'].get('content')
                 except (KeyError, IndexError):
@@ -215,8 +359,9 @@ def call_openai(ch, model, params, system, messages, stream):
     out = [content]
     u = j.get('usage')
     if u:
-        out.append({'usage': _usage(u.get('prompt_tokens'), u.get('completion_tokens'),
-                                    (u.get('completion_tokens_details') or {}).get('reasoning_tokens'))})
+        usage = _openai_usage(u)
+        _debug_usage('openai', ch.get('id', ''), model, u, usage)
+        out.append({'usage': usage})
     return iter(out)
 
 def call_anthropic(ch, model, params, system, messages, stream):
@@ -255,16 +400,22 @@ def call_anthropic(ch, model, params, system, messages, stream):
         if r.status_code != 200:
             raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
         def gen():
-            uin = uout = 0
+            usage_parts = {}
             for d in sse_lines(r):
                 if d.get('type') == 'message_start':
-                    uin = (d.get('message', {}).get('usage') or {}).get('input_tokens', 0)
+                    update = d.get('message', {}).get('usage') or {}
+                    usage_parts.update({key: value for key, value in update.items()
+                                        if value is not None})
                 elif d.get('type') == 'message_delta':
-                    uout = (d.get('usage') or {}).get('output_tokens', uout)
+                    update = d.get('usage') or {}
+                    usage_parts.update({key: value for key, value in update.items()
+                                        if value is not None})
                 elif d.get('type') == 'content_block_delta' and d['delta'].get('type') == 'text_delta':
                     yield d['delta']['text']
-            if uin or uout:
-                yield {'usage': _usage(uin, uout)}
+            if usage_parts:
+                usage = _anthropic_usage(usage_parts)
+                _debug_usage('anthropic', ch.get('id', ''), model, usage_parts, usage)
+                yield {'usage': usage}
         return gen()
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
@@ -274,7 +425,9 @@ def call_anthropic(ch, model, params, system, messages, stream):
     out = ['\n'.join(b.get('text', '') for b in blocks if b.get('type') == 'text')]
     u = j.get('usage')
     if u:
-        out.append({'usage': _usage(u.get('input_tokens'), u.get('output_tokens'))})
+        usage = _anthropic_usage(u)
+        _debug_usage('anthropic', ch.get('id', ''), model, u, usage)
+        out.append({'usage': usage})
     return iter(out)
 
 def call_gemini(ch, model, params, system, messages, stream):
@@ -301,19 +454,22 @@ def call_gemini(ch, model, params, system, messages, stream):
     if r.status_code != 200:
         raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
     def g():
-        usage = None
+        usage_parts = {}
         for d in sse_lines(r):
             um = d.get('usageMetadata')
             if um:
-                usage = _usage(um.get('promptTokenCount'), um.get('candidatesTokenCount'),
-                               um.get('thoughtsTokenCount'))
+                usage_parts.update({
+                    key: value for key, value in um.items() if value is not None
+                })
             try:
                 for p in d['candidates'][0]['content']['parts']:
                     if p.get('text') and not p.get('thought'):
                         yield p['text']
             except (KeyError, IndexError):
                 pass
-        if usage:
+        if usage_parts:
+            usage = _gemini_usage(usage_parts)
+            _debug_usage('gemini', ch.get('id', ''), model, usage_parts, usage)
             yield {'usage': usage}
     if stream:
         return g()
@@ -381,8 +537,8 @@ def prof_path(name):
 
 def snapshot(cfg):
     """把当前配置落盘为其所属方案的快照。"""
-    json.dump(cfg, open(prof_path(cur_profile(cfg)), 'w', encoding='utf-8'),
-              ensure_ascii=False, indent=1)
+    with open(prof_path(cur_profile(cfg)), 'w', encoding='utf-8') as handle:
+        json.dump(cfg, handle, ensure_ascii=False, indent=1)
 
 def migrate_flat_state():
     """旧版平铺在 state/ 下的会话文件,迁入当前方案子目录。"""
@@ -402,65 +558,574 @@ def s_path(sid):
 
 def load_state(sid):
     if os.path.exists(s_path(sid)):
-        return json.load(open(s_path(sid), encoding='utf-8'))
+        with open(s_path(sid), encoding='utf-8') as handle:
+            return json.load(handle)
     return {'messages': []}
 
 def save_state(sid, st):
-    json.dump(st, open(s_path(sid), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    with open(s_path(sid), 'w', encoding='utf-8') as handle:
+        json.dump(st, handle, ensure_ascii=False, indent=1)
 
 def _usage_number(value):
-    try:
-        return max(0, int(value or 0))
-    except (TypeError, ValueError):
-        return 0
+    return _token_count(value)
 
-def collect_usage(cfg):
-    """汇总当前方案已落盘的回复元数据,不读取或返回消息正文。"""
-    keys = ('replies', 'usage_replies', 'estimated_replies', 'input_tokens',
-            'output_tokens', 'thinking_tokens', 'estimated_output_tokens',
-            'elapsed_ms', 'timed_replies')
-    total = {key: 0 for key in keys}
-    rows = []
-    for s in cfg.get('sessions', []):
-        row = {key: 0 for key in keys}
-        row.update({
-            'session': s.get('id', ''),
-            'channel': s.get('channel', ''),
-            'model': s.get('model', ''),
-            'prompt': s.get('prompt', ''),
-        })
-        for message in load_state(s.get('id', '')).get('messages', []):
-            if message.get('role') != 'assistant':
+USAGE_KEYS = (
+    'requests', 'usage_requests', 'estimated_requests',
+    'input_tokens', 'output_tokens', 'thinking_tokens',
+    'cache_creation_tokens', 'cache_read_tokens', 'cache_unknown_requests',
+    'cache_known_input_tokens',
+    'estimated_output_tokens', 'elapsed_ms', 'timed_requests',
+    'approx_date_requests',
+)
+
+def _usage_totals():
+    return {key: 0 for key in USAGE_KEYS}
+
+def _event_time(ts=None):
+    try:
+        value = float(ts)
+    except (TypeError, ValueError):
+        value = time.time()
+    local = dt.datetime.fromtimestamp(value).astimezone()
+    return value, local.isoformat(timespec='seconds'), local.date().isoformat()
+
+def _usage_event(event_id, profile, session, message, session_cfg=None, ts=None,
+                 approx_date=False):
+    """把回复元数据转换为不含消息正文的账本事件。"""
+    meta = message.get('meta') if isinstance(message.get('meta'), dict) else {}
+    usage = meta.get('usage')
+    exact = isinstance(usage, dict) and bool(usage)
+    ledger_usage = None
+    if exact:
+        ledger_usage = {
+            'in': _usage_number(usage.get('in')),
+            'out': _usage_number(usage.get('out')),
+            'think': _usage_number(usage.get('think')),
+        }
+        cache_creation = _usage_field(
+            usage, 'cache_creation', 'cache_create', 'cache_write',
+        )
+        cache_read = _usage_field(
+            usage, 'cache_read', 'cache_hit', 'cached',
+        )
+        if cache_creation is not None or cache_read is not None:
+            ledger_usage['cache_creation'] = _usage_number(cache_creation)
+            ledger_usage['cache_read'] = _usage_number(cache_read)
+    value, timestamp, local_date = _event_time(ts)
+    session_cfg = session_cfg or {}
+    return {
+        'schema': 2,
+        'id': str(event_id),
+        'ts': value,
+        'timestamp': timestamp,
+        'date': local_date,
+        'profile': safe_name(profile),
+        'session': str(session),
+        'channel': str(session_cfg.get('channel', '')),
+        'model': str(session_cfg.get('model', '')),
+        'prompt': str(session_cfg.get('prompt', '')),
+        'elapsed_ms': _usage_number(meta.get('ms')) if meta.get('ms') is not None else None,
+        'usage': ledger_usage,
+        'estimated_output_tokens': 0 if exact else (len(str(message.get('content') or '')) + 1) // 2,
+        'approx_date': bool(approx_date),
+    }
+
+def _read_usage_events_locked():
+    events = []
+    if not os.path.exists(USAGE_PATH):
+        return events
+    with open(USAGE_PATH, encoding='utf-8') as handle:
+        for line_no, line in enumerate(handle, 1):
+            if not line.strip():
                 continue
-            row['replies'] += 1
-            meta = message.get('meta') if isinstance(message.get('meta'), dict) else {}
-            if meta.get('ms') is not None:
-                row['elapsed_ms'] += _usage_number(meta.get('ms'))
-                row['timed_replies'] += 1
-            usage = meta.get('usage')
-            if isinstance(usage, dict) and usage:
-                row['usage_replies'] += 1
-                row['input_tokens'] += _usage_number(usage.get('in'))
-                row['output_tokens'] += _usage_number(usage.get('out'))
-                row['thinking_tokens'] += _usage_number(usage.get('think'))
+            try:
+                event = json.loads(line)
+                if isinstance(event, dict) and event.get('id'):
+                    events.append(event)
+            except (TypeError, json.JSONDecodeError) as exc:
+                LOG.warning('usage ledger line=%d ignored: %s', line_no, exc)
+    return events
+
+def _append_usage_events_locked(events):
+    if not events:
+        return
+    os.makedirs(USAGE_DIR, exist_ok=True)
+    with open(USAGE_PATH, 'a', encoding='utf-8', newline='\n') as handle:
+        for event in events:
+            handle.write(json.dumps(event, ensure_ascii=False, separators=(',', ':')) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+
+def _write_usage_events_locked(events):
+    os.makedirs(USAGE_DIR, exist_ok=True)
+    temporary = USAGE_PATH + f'.tmp-{os.getpid()}'
+    try:
+        with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
+            for event in events:
+                handle.write(json.dumps(event, ensure_ascii=False, separators=(',', ':')) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, USAGE_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+def _write_usage_migration_marker_locked(record_count, approx_count):
+    marker = {
+        'schema': 1,
+        'migrated_at': dt.datetime.now().astimezone().isoformat(timespec='seconds'),
+        'records': record_count,
+        'approx_date_records': approx_count,
+    }
+    temporary = USAGE_MIGRATION_PATH + f'.tmp-{os.getpid()}'
+    try:
+        with open(temporary, 'w', encoding='utf-8') as handle:
+            json.dump(marker, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, USAGE_MIGRATION_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+def _usage_reset_ts_locked():
+    if not os.path.exists(USAGE_RESET_PATH):
+        return 0.0
+    try:
+        with open(USAGE_RESET_PATH, encoding='utf-8') as handle:
+            return float(json.load(handle).get('ts') or 0.0)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        LOG.warning('usage reset marker ignored: %s', exc)
+        return 0.0
+
+def _write_usage_reset_marker_locked(ts, cleared):
+    marker = {
+        'schema': 1,
+        'ts': ts,
+        'reset_at': dt.datetime.fromtimestamp(ts).astimezone().isoformat(timespec='seconds'),
+        'cleared_records': cleared,
+    }
+    temporary = USAGE_RESET_PATH + f'.tmp-{os.getpid()}'
+    try:
+        with open(temporary, 'w', encoding='utf-8') as handle:
+            json.dump(marker, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, USAGE_RESET_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+def _profile_configs():
+    configs = {}
+    if os.path.isdir(PROF_DIR):
+        for filename in os.listdir(PROF_DIR):
+            if not filename.endswith('.json'):
+                continue
+            try:
+                with open(os.path.join(PROF_DIR, filename), encoding='utf-8') as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    name = safe_name(data.get('profile') or filename[:-5])
+                    configs[name] = data
+            except (OSError, json.JSONDecodeError) as exc:
+                LOG.warning('usage migration profile=%s ignored: %s', filename, exc)
+    try:
+        current = load_cfg()
+        configs[cur_profile(current)] = current
+    except (OSError, json.JSONDecodeError) as exc:
+        LOG.warning('usage migration current config ignored: %s', exc)
+    return configs
+
+def _state_usage_events(include_legacy):
+    """读取会话元数据用于一次性迁移，或补写带 usage_event_id 的异常中断记录。"""
+    profile_configs = _profile_configs()
+    events = []
+    if not os.path.isdir(STATE_DIR):
+        return events
+    for profile_entry in os.scandir(STATE_DIR):
+        if not profile_entry.is_dir():
+            continue
+        profile = safe_name(profile_entry.name)
+        sessions = {
+            str(item.get('id', '')): item
+            for item in profile_configs.get(profile, {}).get('sessions', [])
+        }
+        for state_entry in os.scandir(profile_entry.path):
+            if not state_entry.is_file() or not state_entry.name.endswith('.json'):
+                continue
+            session = state_entry.name[:-5]
+            try:
+                with open(state_entry.path, encoding='utf-8') as handle:
+                    state = json.load(handle)
+                fallback_ts = state_entry.stat().st_mtime
+            except (OSError, json.JSONDecodeError) as exc:
+                LOG.warning('usage migration state=%s ignored: %s', state_entry.path, exc)
+                continue
+            for index, message in enumerate(state.get('messages', [])):
+                if not isinstance(message, dict) or message.get('role') != 'assistant':
+                    continue
+                meta = message.get('meta') if isinstance(message.get('meta'), dict) else {}
+                event_id = meta.get('usage_event_id')
+                if not event_id and not include_legacy:
+                    continue
+                if event_id:
+                    ts = meta.get('usage_ts') or fallback_ts
+                    approx_date = not bool(meta.get('usage_ts'))
+                else:
+                    digest = hashlib.sha256(
+                        f'{profile}\0{session}\0{index}'.encode('utf-8')
+                    ).hexdigest()
+                    event_id = f'legacy-{digest}'
+                    ts = fallback_ts
+                    approx_date = True
+                events.append(_usage_event(
+                    event_id, profile, session, message, sessions.get(session), ts, approx_date,
+                ))
+    return events
+
+def ensure_usage_ledger(reconcile=False):
+    """首次把旧会话统计迁入独立账本；破坏会话前可补写异常中断记录。"""
+    with USAGE_LOCK:
+        marker_exists = os.path.exists(USAGE_MIGRATION_PATH)
+        if marker_exists and not reconcile:
+            return
+        existing = _read_usage_events_locked()
+        known_ids = {str(event.get('id')) for event in existing}
+        reset_ts = _usage_reset_ts_locked()
+        candidates = _state_usage_events(include_legacy=not marker_exists)
+        # 手动清空后,state 里早于清空时刻的记录不再补回账本
+        missing = [event for event in candidates
+                   if event['id'] not in known_ids and event['ts'] > reset_ts]
+        _append_usage_events_locked(missing)
+        if not marker_exists:
+            approx_count = sum(1 for event in missing if event.get('approx_date'))
+            _write_usage_migration_marker_locked(len(missing), approx_count)
+            LOG.info('usage ledger migrated records=%d approx_dates=%d',
+                     len(missing), approx_count)
+        elif missing:
+            LOG.warning('usage ledger reconciled missing_records=%d', len(missing))
+
+def record_usage(cfg, session_cfg, meta, content):
+    """在会话文件之外持久记录一次已经发生的模型调用。"""
+    event_id = uuid.uuid4().hex
+    ts = time.time()
+    message = {'role': 'assistant', 'content': content, 'meta': meta}
+    event = _usage_event(
+        event_id, cur_profile(cfg), session_cfg.get('id', ''), message, session_cfg, ts,
+    )
+    meta['usage_event_id'] = event_id
+    meta['usage_ts'] = ts
+    meta['created_at'] = event['timestamp']
+    with USAGE_LOCK:
+        ensure_usage_ledger()
+        _append_usage_events_locked([event])
+    return {'id': event_id, 'ts': ts, 'timestamp': event['timestamp']}
+
+def rename_usage_profile(old, new):
+    """方案重命名时原子更新历史账本归属。"""
+    with USAGE_LOCK:
+        ensure_usage_ledger(reconcile=True)
+        events = _read_usage_events_locked()
+        changed = 0
+        for event in events:
+            if safe_name(event.get('profile')) == safe_name(old):
+                event['profile'] = safe_name(new)
+                changed += 1
+        if changed:
+            _write_usage_events_locked(events)
+            LOG.info('usage profile rename %s -> %s records=%d', old, new, changed)
+
+def reset_usage_ledger():
+    """清空全部用量账本并写入重置标记,防止对账把旧记录补回来。"""
+    with USAGE_LOCK:
+        ensure_usage_ledger(reconcile=True)
+        cleared = len(_read_usage_events_locked())
+        _write_usage_events_locked([])
+        _write_usage_reset_marker_locked(time.time(), cleared)
+    return cleared
+
+def _usage_date(value, name):
+    if not value:
+        return None
+    try:
+        return dt.date.fromisoformat(str(value)).isoformat()
+    except ValueError as exc:
+        raise ValueError(f'{name} 必须是 YYYY-MM-DD 日期') from exc
+
+def collect_usage(cfg, profile=None, start_date=None, end_date=None, limit=500):
+    """从独立账本按方案和本机日期区段汇总，并返回逐条请求日志(新→旧)，不含消息正文。"""
+    selected = profile or cur_profile(cfg)
+    selected = '*' if selected in ('*', 'all') else safe_name(selected)
+    start_date = _usage_date(start_date, '开始日期')
+    end_date = _usage_date(end_date, '结束日期')
+    if start_date and end_date and start_date > end_date:
+        raise ValueError('开始日期不能晚于结束日期')
+    ensure_usage_ledger(reconcile=True)
+    with USAGE_LOCK:
+        events = _read_usage_events_locked()
+    profile_names = {
+        safe_name(event.get('profile'))
+        for event in events if event.get('profile')
+    }
+    profile_names.update(_profile_configs())
+    filtered = []
+    for event in events:
+        event_profile = safe_name(event.get('profile'))
+        event_date = str(event.get('date') or '')
+        if selected != '*' and event_profile != selected:
+            continue
+        if start_date and event_date < start_date:
+            continue
+        if end_date and event_date > end_date:
+            continue
+        filtered.append(event)
+
+    total = _usage_totals()
+    logs = []
+    for event in filtered:
+        usage = event.get('usage') if isinstance(event.get('usage'), dict) else None
+        entry = {
+            'id': str(event.get('id') or ''),
+            'ts': event.get('ts'),
+            'timestamp': str(event.get('timestamp') or ''),
+            'date': str(event.get('date') or ''),
+            'profile': safe_name(event.get('profile')),
+            'session': str(event.get('session') or ''),
+            'channel': str(event.get('channel') or ''),
+            'model': str(event.get('model') or ''),
+            'prompt': str(event.get('prompt') or ''),
+            'elapsed_ms': event.get('elapsed_ms'),
+            'approx_date': bool(event.get('approx_date')),
+            'estimated': usage is None,
+        }
+        total['requests'] += 1
+        if event.get('elapsed_ms') is not None:
+            total['elapsed_ms'] += _usage_number(event.get('elapsed_ms'))
+            total['timed_requests'] += 1
+        if usage:
+            cache_creation = _usage_field(
+                usage, 'cache_creation', 'cache_create', 'cache_write',
+            )
+            cache_read = _usage_field(
+                usage, 'cache_read', 'cache_hit', 'cached',
+            )
+            entry.update({
+                'input_tokens': _usage_number(usage.get('in')),
+                'output_tokens': _usage_number(usage.get('out')),
+                'thinking_tokens': _usage_number(usage.get('think')),
+                'cache_creation_tokens': cache_creation,
+                'cache_read_tokens': cache_read,
+            })
+            total['usage_requests'] += 1
+            total['input_tokens'] += entry['input_tokens']
+            total['output_tokens'] += entry['output_tokens']
+            total['thinking_tokens'] += entry['thinking_tokens']
+            if cache_creation is None and cache_read is None:
+                total['cache_unknown_requests'] += 1
             else:
-                row['estimated_replies'] += 1
-                content = str(message.get('content') or '')
-                row['estimated_output_tokens'] += (len(content) + 1) // 2
-        row['known_tokens'] = (row['input_tokens'] + row['output_tokens']
-                               + row['thinking_tokens'])
-        row['avg_ms'] = (round(row['elapsed_ms'] / row['timed_replies'])
-                         if row['timed_replies'] else None)
-        rows.append(row)
-        for key in keys:
-            total[key] += row[key]
+                total['cache_creation_tokens'] += _usage_number(cache_creation)
+                total['cache_read_tokens'] += _usage_number(cache_read)
+                total['cache_known_input_tokens'] += entry['input_tokens']
+        else:
+            entry['estimated_output_tokens'] = _usage_number(
+                event.get('estimated_output_tokens')
+            )
+            total['estimated_requests'] += 1
+            total['cache_unknown_requests'] += 1
+            total['estimated_output_tokens'] += entry['estimated_output_tokens']
+        if event.get('approx_date'):
+            total['approx_date_requests'] += 1
+        logs.append(entry)
+
+    def _ts_value(item):
+        try:
+            return float(item.get('ts') or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    logs.sort(key=_ts_value, reverse=True)
+    truncated = max(0, len(logs) - limit)
+    if truncated:
+        logs = logs[:limit]
     total['known_tokens'] = (total['input_tokens'] + total['output_tokens']
                              + total['thinking_tokens'])
-    total['avg_ms'] = (round(total['elapsed_ms'] / total['timed_replies'])
-                       if total['timed_replies'] else None)
-    total['usage_coverage'] = (round(total['usage_replies'] * 100 / total['replies'], 1)
-                               if total['replies'] else 0)
-    return {'profile': cur_profile(cfg), 'summary': total, 'sessions': rows}
+    # 命中率只按返回了缓存字段的请求计算,避免被无缓存信息的请求稀释
+    total['cache_hit_rate'] = (
+        round(total['cache_read_tokens'] * 100 / total['cache_known_input_tokens'], 1)
+        if total['cache_known_input_tokens'] else 0
+    )
+    total['avg_ms'] = (round(total['elapsed_ms'] / total['timed_requests'])
+                       if total['timed_requests'] else None)
+    total['replies'] = total['requests']
+    total['usage_replies'] = total['usage_requests']
+    total['estimated_replies'] = total['estimated_requests']
+    total['timed_replies'] = total['timed_requests']
+    total['approx_date_replies'] = total['approx_date_requests']
+    total['usage_coverage'] = (
+        round(total['usage_requests'] * 100 / total['requests'], 1)
+        if total['requests'] else 0
+    )
+    return {
+        'profile': selected,
+        'profiles': sorted(profile_names, key=str.casefold),
+        'start_date': start_date,
+        'end_date': end_date,
+        'summary': total,
+        'events': logs,
+        'events_truncated': truncated,
+    }
+
+# ---------- 软件更新 ----------
+
+def _version_tuple(value):
+    match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', str(value or '').strip())
+    if not match:
+        raise ValueError(f'无法识别版本号 {value!r}')
+    return tuple(int(part) for part in match.groups())
+
+def latest_release():
+    """读取公开的 GitHub 最新正式 Release,不发送本地配置或使用数据。"""
+    try:
+        response = requests.get(
+            UPDATE_API,
+            headers={
+                'Accept': 'application/vnd.github+json',
+                'User-Agent': f'RP-Arena/{APP_VERSION}',
+            },
+            timeout=(5, 20),
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise RuntimeError(f'无法读取 GitHub Release: {exc}') from exc
+    tag = str(data.get('tag_name') or '')
+    latest = tag[1:] if tag.startswith('v') else tag
+    latest_key = _version_tuple(latest)
+    current_key = _version_tuple(APP_VERSION)
+    expected_asset = f'rp-arena-v{latest}.zip'
+    asset = next(
+        (item for item in data.get('assets', []) if item.get('name') == expected_asset),
+        None,
+    )
+    digest = str((asset or {}).get('digest') or '').lower()
+    public = {
+        'current_version': APP_VERSION,
+        'latest_version': latest,
+        'available': latest_key > current_key,
+        'ahead': current_key > latest_key,
+        'release_url': data.get('html_url') or f'https://github.com/{UPDATE_REPO}/releases/tag/{tag}',
+        'published_at': data.get('published_at'),
+        'notes': str(data.get('body') or '')[:6000],
+        'asset_name': (asset or {}).get('name'),
+        'asset_size': int((asset or {}).get('size') or 0),
+        'can_apply': bool(asset and re.fullmatch(r'sha256:[0-9a-f]{64}', digest)),
+    }
+    public['_asset_url'] = (asset or {}).get('browser_download_url')
+    public['_asset_digest'] = digest
+    return public
+
+def _public_release(info):
+    return {key: value for key, value in info.items() if not key.startswith('_')}
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def download_update(info):
+    if not info['available']:
+        raise RuntimeError('当前已经是最新版本')
+    if not info['can_apply']:
+        raise RuntimeError('Release 缺少安装 ZIP 或 SHA256 摘要,不能安全更新')
+    if info['asset_size'] <= 0 or info['asset_size'] > UPDATE_MAX_BYTES:
+        raise RuntimeError('Release ZIP 体积异常')
+    os.makedirs(UPDATE_DIR, exist_ok=True)
+    final_path = os.path.join(UPDATE_DIR, info['asset_name'])
+    expected = info['_asset_digest'].split(':', 1)[1]
+    if os.path.isfile(final_path) and _file_sha256(final_path) == expected:
+        return final_path
+    part_path = final_path + f'.{os.getpid()}.part'
+    try:
+        digest = hashlib.sha256()
+        size = 0
+        with requests.get(
+            info['_asset_url'],
+            headers={'User-Agent': f'RP-Arena/{APP_VERSION}'},
+            stream=True,
+            timeout=(10, 60),
+        ) as response:
+            response.raise_for_status()
+            declared = int(response.headers.get('Content-Length') or 0)
+            if declared and declared > UPDATE_MAX_BYTES:
+                raise RuntimeError('Release ZIP 体积超过安全上限')
+            with open(part_path, 'wb') as handle:
+                for chunk in response.iter_content(1024 * 1024):
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > UPDATE_MAX_BYTES:
+                        raise RuntimeError('Release ZIP 体积超过安全上限')
+                    handle.write(chunk)
+                    digest.update(chunk)
+        if size != info['asset_size']:
+            raise RuntimeError(f'Release ZIP 大小不一致: 应为 {info["asset_size"]},实际 {size}')
+        actual = digest.hexdigest()
+        if actual != expected:
+            raise RuntimeError(f'Release ZIP SHA256 校验失败: 应为 {expected},实际 {actual}')
+        os.replace(part_path, final_path)
+        return final_path
+    finally:
+        if os.path.exists(part_path):
+            os.remove(part_path)
+
+def spawn_updater(archive_path, info):
+    cfg = load_cfg()
+    server_args = list(sys.argv[1:])
+    if server_args and not os.path.isabs(server_args[0]):
+        server_args[0] = os.path.abspath(server_args[0])
+    command = [
+        sys.executable,
+        os.path.join(HERE, 'updater.py'),
+        '--root', HERE,
+        '--archive', archive_path,
+        '--version', info['latest_version'],
+        '--parent-pid', str(os.getpid()),
+        '--port', str(int(cfg.get('port', 7860))),
+        '--server-args-json', json.dumps(server_args, ensure_ascii=False),
+    ]
+    env = dict(os.environ)
+    env['PYTHONUNBUFFERED'] = '1'
+    kwargs = {'cwd': HERE, 'env': env, 'close_fds': True}
+    if os.name == 'nt':
+        kwargs['creationflags'] = (
+            getattr(subprocess, 'CREATE_NEW_CONSOLE', 0)
+            | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+        )
+    else:
+        os.makedirs(UPDATE_DIR, exist_ok=True)
+        update_log = open(os.path.join(UPDATE_DIR, 'updater-console.log'), 'a', encoding='utf-8')
+        kwargs.update({
+            'start_new_session': True,
+            'stdout': update_log,
+            'stderr': subprocess.STDOUT,
+        })
+    try:
+        process = subprocess.Popen(command, **kwargs)
+    finally:
+        if os.name != 'nt':
+            update_log.close()
+    return process
+
+def _exit_for_update():
+    time.sleep(1.2)
+    for handler in LOG.handlers:
+        try:
+            handler.flush()
+        except Exception:
+            pass
+    os._exit(0)
 
 # ---------- API ----------
 
@@ -488,11 +1153,25 @@ def api_config_set():
 
 @app.get('/api/usage')
 def api_usage():
-    result = collect_usage(load_cfg())
+    try:
+        result = collect_usage(
+            load_cfg(),
+            request.args.get('profile'),
+            request.args.get('start'),
+            request.args.get('end'),
+        )
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 400
     LOG.debug('usage profile=%s replies=%d coverage=%s%%',
               result['profile'], result['summary']['replies'],
               result['summary']['usage_coverage'])
     return jsonify(result)
+
+@app.post('/api/usage/reset')
+def api_usage_reset():
+    cleared = reset_usage_ledger()
+    LOG.info('usage ledger reset cleared=%d', cleared)
+    return jsonify({'ok': True, 'cleared': cleared})
 
 @app.get('/api/about')
 def api_about():
@@ -510,6 +1189,47 @@ def api_about():
         'copyright': 'Copyright (C) 2026 Yatsuki Renka',
         'repository': 'https://github.com/YatsukiRenka/rp-arena',
     })
+
+@app.get('/api/update/check')
+def api_update_check():
+    with UPDATE_LOCK:
+        if UPDATE_BUSY:
+            return jsonify({'ok': False, 'error': '更新已经在进行中'}), 409
+    try:
+        info = latest_release()
+        LOG.info('update check current=%s latest=%s available=%s',
+                 APP_VERSION, info['latest_version'], info['available'])
+        return jsonify({'ok': True, **_public_release(info)})
+    except Exception as exc:
+        LOG.warning('update check failed: %s', exc)
+        return jsonify({'ok': False, 'error': str(exc)}), 502
+
+@app.post('/api/update/apply')
+def api_update_apply():
+    global UPDATE_BUSY
+    if request.headers.get('X-RP-Arena-Update') != '1':
+        return jsonify({'ok': False, 'error': '缺少本机更新确认标头'}), 403
+    with UPDATE_LOCK:
+        if UPDATE_BUSY:
+            return jsonify({'ok': False, 'error': '更新已经在进行中'}), 409
+        UPDATE_BUSY = True
+    try:
+        info = latest_release()
+        archive_path = download_update(info)
+        process = spawn_updater(archive_path, info)
+        LOG.info('update prepared target=%s updater_pid=%s asset=%s',
+                 info['latest_version'], process.pid, info['asset_name'])
+        threading.Thread(target=_exit_for_update, daemon=True).start()
+        return jsonify({
+            'ok': True,
+            'latest_version': info['latest_version'],
+            'message': '更新包已校验,服务即将重启',
+        })
+    except Exception as exc:
+        with UPDATE_LOCK:
+            UPDATE_BUSY = False
+        LOG.exception('update apply failed')
+        return jsonify({'ok': False, 'error': str(exc)}), 502
 
 @app.get('/api/profiles')
 def api_profiles():
@@ -582,6 +1302,7 @@ def api_profiles_act():
         if old == cur:
             cfg['profile'] = name
             save_cfg(cfg)
+        rename_usage_profile(old, name)
         LOG.info(f'profile rename {old} -> {name}')
         return jsonify({'ok': True})
     return jsonify({'ok': False, 'error': 'unknown action'})
@@ -712,16 +1433,23 @@ def api_send():
             meta = {'ms': round((time.time() - t0) * 1000), 'first_ms': first_ms}
             if usage:
                 meta['usage'] = usage
-            st['messages'] = msgs + [{'role': 'assistant', 'content': acc, 'meta': meta}]
+            try:
+                record_usage(cfg, s, meta, acc)
+            except Exception:
+                # 模型调用已经发生，回复仍需保存；meta 中保留事件 id，后续统计或清除前会补写。
+                LOG.exception('usage ledger append failed sid=%s', sid)
+            final_message = {'role': 'assistant', 'content': acc, 'meta': meta}
+            st['messages'] = msgs + [final_message]
             save_state(sid, st)
             LOG.info(f'send sid={sid} done {round(time.time() - t0, 1)}s out={len(acc)}ch usage={usage}')
-            yield ev({'t': 'done'})
+            yield ev({'t': 'done', 'message': final_message})
 
     return Response(generate(), mimetype='text/event-stream',
                     headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 @app.post('/api/undo')
 def api_undo():
+    ensure_usage_ledger(reconcile=True)
     sid = request.get_json()['id']
     st = load_state(sid)
     while st['messages'] and st['messages'][-1]['role'] == 'assistant':
@@ -733,16 +1461,12 @@ def api_undo():
 
 @app.post('/api/reset')
 def api_reset():
+    ensure_usage_ledger(reconcile=True)
     save_state(request.get_json()['id'], {'messages': []})
     return jsonify({'ok': True})
 
-@app.post('/api/export')
-def api_export():
-    cfg = load_cfg()
-    ts = time.strftime('%Y%m%d-%H%M%S')
-    out_dir = os.path.join(EXPORT_DIR, ts)
-    os.makedirs(out_dir, exist_ok=True)
-
+def build_review_export(cfg):
+    """生成合并评审的 review.md 与 scores.csv 文本,不落盘。"""
     def candidate_label(index):
         """0 -> A, 25 -> Z, 26 -> AA。"""
         label = ''
@@ -769,9 +1493,8 @@ def api_export():
         groups.setdefault((s.get('channel', ''), s.get('model', '')), []).append(item)
 
     group_list = list(groups.values())
-    review_path = os.path.join(out_dir, 'review.md')
     mapping = []
-    with open(review_path, 'w', encoding='utf-8') as f:
+    with io.StringIO() as f:
         f.write('# RP Arena 合并评审\n\n')
         f.write(f'> 导出时间:{time.strftime("%Y-%m-%d %H:%M:%S")} · '
                 f'{len(cfg["sessions"])} 个会话 · {len(group_list)} 个对照组\n\n')
@@ -837,17 +1560,38 @@ def api_export():
                     f'{md_cell(s.get("channel"))} | {md_cell(s.get("model"))} | '
                     f'{md_cell(s.get("prompt"))} | {rounds} |\n')
         f.write('\n</details>\n')
+        review_md = f.getvalue()
 
     # CSV 保留原有列顺序,末尾追加对照组/候选标签,便于表格汇总。
-    with open(os.path.join(out_dir, 'scores.csv'), 'w', encoding='utf-8', newline='') as f:
+    with io.StringIO(newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['session', 'channel', 'model', 'prompt', 'rounds',
                          'score', 'notes', 'group', 'candidate'])
         for gid, label, s, rounds in mapping:
             writer.writerow([s.get('id', ''), s.get('channel', ''), s.get('model', ''),
                              s.get('prompt', ''), rounds, '', '', gid, label])
-    return jsonify({'ok': True, 'dir': out_dir, 'file': review_path,
-                    'sessions': len(cfg['sessions']), 'groups': len(group_list)})
+        scores_csv = f.getvalue()
+    return review_md, scores_csv, len(cfg['sessions']), len(group_list)
+
+@app.get('/api/export')
+def api_export():
+    """合并评审打包为 zip 直接下载,由浏览器决定保存位置,不再写 exports/ 目录。"""
+    cfg = load_cfg()
+    review_md, scores_csv, session_count, group_count = build_review_export(cfg)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr('review.md', review_md)
+        bundle.writestr('scores.csv', scores_csv)
+    buffer.seek(0)
+    # 时间戳由前端随点击生成:下载器(如 IDM)接管后会重新请求同一 URL,
+    # 服务端若每次现生成时间戳,两次响应的文件名就会不一致并触发改名提示
+    ts = request.args.get('ts', '')
+    if not re.fullmatch(r'\d{8}-\d{6}', ts):
+        ts = time.strftime('%Y%m%d-%H%M%S')
+    name = f'rp-arena-review-{ts}.zip'
+    LOG.info('export sessions=%d groups=%d file=%s', session_count, group_count, name)
+    return send_file(buffer, mimetype='application/zip',
+                     as_attachment=True, download_name=name)
 
 @app.get('/')
 def index():
@@ -862,4 +1606,5 @@ if __name__ == '__main__':
     cfg = load_cfg()
     cfg['log_level'] = apply_log_level(cfg.get('log_level'))
     migrate_flat_state()
+    ensure_usage_ledger(reconcile=True)
     app.run(host='127.0.0.1', port=int(cfg.get('port', 7860)), threaded=True)

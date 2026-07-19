@@ -25,12 +25,12 @@ RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话
 - **三协议渠道**:OpenAI 兼容 `/chat/completions`、Claude 原生 `/v1/messages`、Gemini 原生 `streamGenerateContent`(自动兼容仅实现 SSE 路由的中转);端点/密钥逐渠道自定义,支持第三方中转。
 - **配置方案**:多套完整配置(渠道/提示词/卡片 = 一张游戏卡)命名保存,顶栏一键切换;各方案对话历史相互隔离,切换时自动保存;支持新建/另存/重命名/删除,以及导出为独立 JSON 文件与导入。
 - **流式输出**(默认开,可按卡片关闭),支持思维预算(自动映射 `reasoning_effort` / `thinking.budget_tokens` / `thinkingConfig.thinkingBudget`)。
-- **消息体验**:双边消息 markdown 渲染;每条消息一键复制原文;AI 消息显示消耗 token 与耗时,点击弹出明细(输入/输出/思考 token、总耗时、首字延迟)——token 优先取上游 usage 统计,缺失时本地估算并标注。
+- **消息体验**:双边消息 Markdown 渲染,AI 流式回复期间即时排版;回复完成后复制按钮、token 与耗时统计立即可用。点击统计可查看输入/输出/思考、缓存创建/命中 token、缓存命中率、总耗时和首字延迟——token 优先取上游 usage,缺失时本地估算并标注。
 - **世界书触发模拟**:`.+` 常驻条目每轮注入,其余条目按关键词扫描最近 N 条消息命中才注入——复现常见角色卡平台的行为。
 - **提示词档案 + 替换规则**:框架文件 + 世界书 + 直填的自定义提示词(人设/额外规则)拼装成 System;替换规则逐条「查找 → 替换」编辑,依序作用于拼装结果,不改源文件即可做 A/B 消融、删协议、改措辞等变体;带拼装预览。
 - **游戏卡 JSON 导入/导出**:提示词档案可直接从风月平台格式的游戏卡 JSON 提取 `pre_prompt` 与世界书,也可按模板骨架导出(非消息体字段留空)。
-- **可视化配置**:渠道(含逐模型连通性测试)、提示词、卡片布局和 Debug / Info / Warning / Error 日志等级全部在页面「设置」里完成;卡片增删、换渠道/模型/提示词直接在卡片上操作。
-- **用量统计与关于**:按当前配置方案汇总 AI 回复、上游精确 token、缺失 usage 时的本地输出估算、覆盖率和平均响应耗时;关于页显示版本、运行环境与本地隐私说明。
+- **可视化配置与响应式布局**:渠道(含逐模型连通性测试)、提示词、卡片布局和 Debug / Info / Warning / Error 日志等级全部在页面「设置」里完成;顶栏、卡片、设置、统计和关于页会自动适配桌面与移动端宽度。
+- **用量统计、关于与安全更新**:用独立本地账本按全部或单个配置方案、任意日期区段汇总请求数、输入、输出、缓存创建、缓存命中和缓存命中率,并展示逐条请求日志(时间/卡片/渠道/模型/提示词/token/耗时);清空会话不会清除历史用量,「清空记录」按钮可手动重置全部账本。关于页显示版本、运行环境与本地隐私说明,并以 Markdown 展示 GitHub Release 更新说明,支持手动检查、校验和安装。
 - **合并评审导出**:全部会话写入一个 `review.md`,按同渠道/同模型自动组成提示词对照组;每组带独立 `REVIEW_BLOCK`、盲化候选、逐轮完整上下文、评分表与文末身份映射,另附 `scores.csv` 汇总表。
 - **Claude Code 伪装与 1M 上下文**(可选):anthropic 渠道可携带 Claude Code 客户端特征头,兼容仅放行 Claude Code 流量的中转;`sk-ant-oat` OAuth token 自动切换 Bearer 授权;模型列表中逐模型勾选 1M 上下文(附带 `context-1m-2025-08-07` beta 头,模型名含 `[1m]` 时恒开)。
 - 日间/夜间主题,会话状态落盘,本地日志(`logs/`),发送失败的错误与重试信息保留在卡片上便于排查。
@@ -39,26 +39,39 @@ RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话
 
 ```bash
 pip install flask requests
-python rp_arena.py        # 首次运行自动从 config.example.json 生成 config.json
+python rp_arena.py        # 首次运行自动从 config.example.json 生成 data/config.json
 ```
 
 打开 http://127.0.0.1:7860 →「设置 → 渠道」填入你的 base_url 和 api_key,对每个模型点「测试」确认连通,然后回主页:
 
 1. 顶部「群发」输入开场描述,发到所有卡片;
 2. 每张卡片独立回复、撤销(↩)、重roll(清空⟲后重发);
-3. 「导出全部」得到 `exports/<时间戳>/review.md` 合并评审文件与 `scores.csv`;人工可在一个文件中浏览,AI 评审时建议每次只读取一个 `REVIEW_BLOCK`。
+3. 「导出全部」直接下载一个 zip(内含 `review.md` 合并评审文件与 `scores.csv`),保存位置由浏览器决定;人工可在一个文件中浏览,AI 评审时建议每次只读取一个 `REVIEW_BLOCK`。
 
 `samples/` 内置了一套最小示例(框架提示词 / 世界书 / 用户角色 / 消融变体),开箱即可体验完整流程;替换成你自己的文件即可正式使用。
 
 ## 更新
 
-更新前先在运行 RP Arena 的终端按 `Ctrl+C` 停止服务。建议备份以下本地数据:
+### 关于页一键更新
 
-- `config.json`、`configs/`:当前配置、命名方案和 API 密钥。
-- `state/`:各方案的对话历史。
-- `exports/`:已经导出的评审结果。
+从包含内置更新器的版本开始,打开「设置 → 关于」:
+
+1. 点「检查更新」查看最新正式版、更新说明和安装包大小。
+2. 有新版本时点「下载并更新」;当前设置会先保存,安装包通过 GitHub 提供的 SHA256 摘要校验后才会执行。
+3. 服务自动退出,独立更新器备份受管程序文件、安装新版本并重新启动。
+4. `/api/about` 健康检查通过后页面自动刷新;安装或启动失败时,更新器自动恢复旧程序文件并重新启动旧版本。
+
+更新器只替换 `update_manifest.json` 声明的程序文件,不会覆盖或上传 `data/`(配置、密钥、会话、用量)、`.venv/`、自定义 `assets/` 以及旧版顶层数据目录。最近两份程序备份保存在 `.updates/backups/`,排错日志在 `.updates/updater.log`。Windows 更新时会打开一个新的服务窗口,之后仍可在该窗口按 `Ctrl+C` 停止服务。
+
+检查更新只在你点击按钮后访问 GitHub,不会发送配置、密钥、会话或用量统计。首次从不含更新器的旧版本升级,仍需使用下面的 Git 或 Release ZIP 方法一次。
+
+### 手动更新
+
+手动更新前先在运行 RP Arena 的终端按 `Ctrl+C` 停止服务。建议备份以下本地数据:
+
+- `data/`:当前配置与 API 密钥(`data/config.json`)、命名方案(`data/configs/`)、对话历史(`data/state/`)、用量账本(`data/usage/`)全在这一个目录里;`data/logs/` 通常不必保留。
 - 自己添加并被提示词档案引用的文件,例如 `assets/` 下的提示词和世界书。
-- `logs/` 通常不必保留,除非正在排查问题。
+- 旧版本升级而来的安装可能还有顶层 `exports/` 等历史目录,按需保留。
 
 ### 使用 Git 克隆的安装
 
@@ -75,7 +88,7 @@ python rp_arena.py
 ### 使用 Release ZIP 的安装
 
 1. 把新版本 ZIP 解压到一个新目录,不要直接用整个压缩包覆盖旧目录。
-2. 从旧目录复制 `config.json`、`configs/`、`state/`、需要保留的 `exports/`,以及自己添加的提示词/世界书文件到新目录。
+2. 从旧目录复制 `data/` 整个目录(旧版布局则复制 `config.json`、`configs/`、`state/`、`usage/`,新版本启动时会自动迁入 `data/`),以及自己添加的提示词/世界书文件到新目录。
 3. 不要用旧版的 `rp_arena.py`、`ui.html` 或 `config.example.json` 覆盖新版本。
 4. 在新目录执行 `python -m pip install -r requirements.txt`,然后运行 `python rp_arena.py`。
 5. 确认配置、历史和界面正常后,再删除旧目录。
@@ -85,14 +98,14 @@ python rp_arena.py
 ## 卸载
 
 1. 在运行终端按 `Ctrl+C` 停止服务。
-2. 如需保留数据,先备份 `config.json`、`configs/`、`state/`、`exports/` 和自定义提示词/世界书文件。
+2. 如需保留数据,先备份 `data/` 目录和自定义提示词/世界书文件。
 3. 删除 RP Arena 项目目录即可。它不会安装系统服务、写注册表或上传遥测数据。
 4. 如果依赖安装在 RP Arena 专用虚拟环境中,直接删除 `.venv/` 即可;如果曾全局安装且确定没有其他 Python 项目使用它们,可执行 `python -m pip uninstall flask requests`。
 5. 若要清除最后一项浏览器偏好,删除 `http://127.0.0.1:7860` 的站点数据;其中只保存日间/夜间主题。
 
 ## 配置说明
 
-`config.json` 为当前活动方案,主要字段均可在页面里编辑;命名方案的快照存于 `configs/<方案名>.json`:
+`data/config.json` 为当前活动方案,主要字段均可在页面里编辑;命名方案的快照存于 `data/configs/<方案名>.json`:
 
 | 块 | 字段 |
 |---|---|
@@ -101,7 +114,7 @@ python rp_arena.py
 | `prompts` | `id` `base_prompt_file` `worldbook_file` `persona`(直填自定义提示词) `scan_depth` `replacements[["查找","替换"],...]` |
 | `sessions` | `id` `channel` `model` `prompt` `params{temperature,max_tokens,stream,thinking_mode,thinking_budget}` |
 
-顶层 `profile` 字段记录当前方案名,对话历史存于 `state/<方案名>/`。
+顶层 `profile` 字段记录当前方案名,对话历史存于 `data/state/<方案名>/`。
 
 世界书 JSON 格式见 `samples/sample_worldbook.json` 内注释,兼容常见「世界书模板」导入格式。
 
@@ -110,17 +123,25 @@ python rp_arena.py
 ```
 rp_arena.py            # 服务端(单文件 Flask)
 ui.html                # 前端(单文件,无构建)
+updater.py             # 独立安装、健康检查与回滚进程
+update_manifest.json   # Release ZIP 的受管程序文件清单
 config.example.json    # 配置模板
 samples/               # 最小示例提示词
-configs/               # 命名配置方案快照(gitignore,含密钥)
-state/                 # 会话历史,按方案分目录(gitignore)
-exports/               # 导出结果(gitignore)
-logs/                  # 运行日志(gitignore)
+tests/                 # 单元测试
+data/                  # 全部运行期数据(gitignore,含密钥)
+  ├─ config.json       #   当前活动方案
+  ├─ configs/          #   命名配置方案快照
+  ├─ state/            #   会话历史,按方案分目录
+  ├─ usage/            #   追加式用量账本,独立于会话历史
+  └─ logs/             #   运行日志
+.updates/              # 更新下载、程序备份与更新日志(gitignore)
 ```
 
 ## 注意
 
-- 仅监听 `127.0.0.1`,面向本机使用;`config.json` 与 `configs/` 方案快照均含密钥,已在 `.gitignore` 中排除,请勿提交;「导出所选」得到的方案文件同样含密钥,请勿外传。
+- 仅监听 `127.0.0.1`,面向本机使用;`data/` 下的活动配置与方案快照均含密钥,已在 `.gitignore` 中排除,请勿提交;「导出所选」得到的方案文件同样含密钥,请勿外传。
+- 首次升级到独立用量账本时,程序会把现有会话中的统计元数据迁入 `usage/`。旧消息没有单独保存发送日期,因此其日期区段按对应会话文件的最后修改日近似归档。
+- 缓存统计取自上游 usage,不会根据提示词长度猜测。三协议统一口径:输入 = 非缓存输入 + 缓存创建 + 缓存命中;OpenAI 兼容接口通常只返回缓存命中,Anthropic 可返回缓存创建与命中,Gemini 通常只返回缓存命中。命中率只按返回了缓存字段的请求计算;完全不返回缓存字段的中转计入"缓存未知"。升级前已经保存的旧 usage 不含缓存字段,无法追溯恢复。
 - 各家第三方中转对参数支持不一(如 `reasoning_effort`),报错信息会原样透传到卡片和日志里。
 
 ## 许可证
