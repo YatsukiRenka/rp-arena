@@ -52,7 +52,7 @@ python rp_arena.py        # 首次运行自动从 config.example.json 生成 dat
 
 ### 前端开发
 
-普通使用与内置更新**不需要 Node.js**：Release 已包含 Vue 生产构建，仍然执行 `python rp_arena.py` 即可。只有修改前端源码时才需要 Node.js 20.19+ 或 22.12+：
+从 v2.0.0 起，前端使用 Vue 3、TypeScript 与 Vite。普通使用与内置更新**不需要 Node.js**：Release 已包含 Vue 生产构建，仍然执行 `python rp_arena.py` 即可。只有修改前端源码时才需要 Node.js 20.19+ 或 22.12+：
 
 ```bash
 # 终端 1：Flask API
