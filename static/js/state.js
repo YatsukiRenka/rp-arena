@@ -1,24 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-let S=[],CFG=null,PROFS=null,DEFERRED_REFRESH=false,ADD_CARD_PENDING=false;
-const ACTIVE_SENDS=new Map();
+export const state = {
+ sessions: [],
+ config: null,
+ profiles: null,
+ deferredRefresh: false,
+ addCardPending: false,
+ activeSends: new Map(),
+};
 
-async function refresh(){
- const [freshS,freshCFG,freshPROFS]=await Promise.all([
-  fetch('/api/sessions').then(response=>response.json()),
-  fetch('/api/config').then(response=>response.json()),
-  fetch('/api/profiles').then(response=>response.json()),
+let view = {
+ drawProfileSelector() {},
+ render() {},
+};
+
+export function attachStateView(nextView) {
+ view = {...view, ...nextView};
+}
+
+export async function refresh() {
+ const [sessions, config, profiles] = await Promise.all([
+  fetch('/api/sessions').then(response => response.json()),
+  fetch('/api/config').then(response => response.json()),
+  fetch('/api/profiles').then(response => response.json()),
  ]);
- CFG=freshCFG;PROFS=freshPROFS;drawProfSel();
- if(ACTIVE_SENDS.size&&$('grid').children.length){DEFERRED_REFRESH=true;return;}
- S=freshS;render();
+ state.config = config;
+ state.profiles = profiles;
+ view.drawProfileSelector();
+ const grid = document.getElementById('grid');
+ if (state.activeSends.size && grid?.children.length) {
+  state.deferredRefresh = true;
+  return;
+ }
+ state.sessions = sessions;
+ view.render();
 }
 
-function flushDeferredRefresh(){
- if(ACTIVE_SENDS.size||!DEFERRED_REFRESH)return;
- DEFERRED_REFRESH=false;setTimeout(()=>refresh(),0);
-}
-
-function drawProfSel(){
- const el=$('profSel');if(!el||!PROFS)return;
- el.innerHTML=PROFS.list.map(name=>`<option ${name==PROFS.current?'selected':''}>${esc(name)}</option>`).join('');
+export function flushDeferredRefresh() {
+ if (state.activeSends.size || !state.deferredRefresh) return;
+ state.deferredRefresh = false;
+ setTimeout(() => refresh(), 0);
 }

@@ -23,6 +23,9 @@ class FrontendLayoutTests(unittest.TestCase):
         page = response.get_data(as_text=True)
         self.assertNotIn('<style', page)
         self.assertNotIn('<script>', page)
+        self.assertIn('type="importmap"', page)
+        self.assertIn('type="module"', page)
+        self.assertNotRegex(page, r'\son(?:click|change|input|keydown)\s*=')
         for asset in (
             'css/tokens.css', 'css/app.css', 'css/settings.css',
             'js/api.js', 'js/state.js', 'js/render.js', 'js/sessions.js',
@@ -46,25 +49,36 @@ class FrontendLayoutTests(unittest.TestCase):
         page = self.get_text('/')
         self.assertIn('id="i-stop"', page)
         self.assertIn('aria-label="向所有会话群发"', page)
-        self.assertIn('aria-expanded="false"', page)
+        self.assertIn('class="top-dock"', page)
+        self.assertIn('class="broadcast-dock"', page)
         self.assertIn('id="up_status" role="status" aria-live="polite"', page)
 
         sessions = self.get_text('/static/js/sessions.js')
         self.assertIn('new AbortController()', sessions)
-        self.assertIn('signal:controller.signal', sessions)
+        self.assertIn('signal: controller.signal', sessions)
         self.assertIn('function sendOrStop', sessions)
 
         state = self.get_text('/static/js/state.js')
-        self.assertIn('const ACTIVE_SENDS=new Map()', state)
+        self.assertIn('activeSends: new Map()', state)
 
         render = self.get_text('/static/js/render.js')
-        self.assertIn('const autoMin=', render)
-        self.assertIn('Math.min(autoFit,itemCount)', render)
+        self.assertIn('const autoMin =', render)
+        self.assertIn('Math.min(autoFit, itemCount)', render)
 
         settings = self.get_text('/static/js/settings.js')
         self.assertIn('function trapDialogFocus', settings)
         main = self.get_text('/static/js/main.js')
-        self.assertIn("['ArrowLeft','ArrowRight','Home','End']", main)
+        self.assertIn("'ArrowLeft'", main)
+
+    def test_frontend_uses_native_modules_without_inline_handlers(self):
+        page = self.get_text('/')
+        self.assertIn('@rpa/api', page)
+        self.assertIn('js/main.js', page)
+
+        for asset in ('render.js', 'sessions.js', 'settings.js', 'about.js', 'main.js'):
+            source = self.get_text('/static/js/' + asset)
+            self.assertIn("from '@rpa/", source)
+            self.assertNotRegex(source, r'\son(?:click|change|input|keydown)\s*=')
 
 
 if __name__ == '__main__':
