@@ -50,6 +50,24 @@ python rp_arena.py        # 首次运行自动从 config.example.json 生成 dat
 
 `samples/` 内置了一套最小示例(框架提示词 / 世界书 / 用户角色 / 消融变体),开箱即可体验完整流程;替换成你自己的文件即可正式使用。
 
+### 前端开发
+
+普通使用与内置更新**不需要 Node.js**：Release 已包含 Vue 生产构建，仍然执行 `python rp_arena.py` 即可。只有修改前端源码时才需要 Node.js 20.19+ 或 22.12+：
+
+```bash
+# 终端 1：Flask API
+python rp_arena.py
+
+# 终端 2：Vue HMR 开发页（首次可用 npm install，之后用 npm ci）
+npm ci
+npm run dev             # http://127.0.0.1:5173，/api 自动代理到 7860
+
+npm run typecheck       # TypeScript / Vue SFC 类型检查
+npm run build           # 生成 static/dist/app.js 与 app.css
+```
+
+若后端不在默认地址，可在启动 Vite 前设置 `VITE_BACKEND_TARGET`。生产构建使用固定文件名并提交进仓库，因此 Flask、Release ZIP、内置更新器和回滚流程都不需要在用户机器上调用 npm。
+
 ## 更新
 
 ### 关于页一键更新
@@ -122,9 +140,15 @@ python rp_arena.py
 
 ```
 rp_arena.py            # 服务端(单文件 Flask)
-templates/index.html   # 前端页面结构
-static/css/            # 主题、主界面和设置样式
-static/js/             # 按 API、状态、渲染、会话、设置等职责拆分的原生脚本
+frontend/              # Vue 3 + TypeScript 源码与 Vite 开发入口
+  └─ src/api/          #   Flask JSON/SSE 适配层
+  └─ src/stores/       #   会话、配置、方案与流式状态
+  └─ src/components/   #   主界面及按领域拆分的设置组件
+templates/index.html   # Flask 生产挂载入口
+static/css/            # 主题、主界面和设置样式源码
+static/dist/           # 已提交的 Vite 生产构建(app.js/app.css)
+package.json           # HMR、类型检查和生产构建命令
+vite.config.ts         # /api 开发代理与固定名产物配置
 updater.py             # 独立安装、健康检查与回滚进程
 update_manifest.json   # Release ZIP 的受管程序文件清单
 config.example.json    # 配置模板

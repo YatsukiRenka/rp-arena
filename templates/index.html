@@ -6,97 +6,10 @@
  <meta charset="utf-8">
  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
  <title>RP Arena</title>
- <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css', v=app_version) }}">
- <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css', v=app_version) }}">
- <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css', v=app_version) }}">
+ <link rel="stylesheet" href="{{ url_for('static', filename='dist/app.css', v=app_version) }}">
 </head>
 <body>
-<svg class="svg-sprite" aria-hidden="true">
- <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2L12 3Z"/><path d="m18 13 .8 2.2L21 16l-2.2.8L18 19l-.8-2.2L15 16l2.2-.8L18 13Z"/><path d="m5 14 .7 1.8 1.8.7-1.8.7L5 19l-.7-1.8-1.8-.7 1.8-.7L5 14Z"/></symbol>
- <symbol id="i-broadcast" viewBox="0 0 24 24"><path d="M8.5 8.5a5 5 0 0 0 0 7"/><path d="M5.5 5.5a9 9 0 0 0 0 13"/><circle cx="12" cy="12" r="2"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
- <symbol id="i-send" viewBox="0 0 24 24"><path d="m21 3-8.7 18-2.1-7.2L3 10.7 21 3Z"/><path d="m10.2 13.8 4.5-4.5"/></symbol>
- <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
- <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 8 4.5 12 9 16"/><path d="M5 12h8a6 6 0 0 1 6 6"/></symbol>
- <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.7 9A8 8 0 1 1 4 14"/><path d="M4.7 4.5V9h4.5"/></symbol>
- <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V3m0 0L8 7m4-4 4 4"/><path d="M5 13v6h14v-6"/></symbol>
- <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></symbol>
- <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
- <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
- <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
- <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
- <symbol id="i-bubble" viewBox="0 0 24 24"><path d="M20 15a3 3 0 0 1-3 3H9l-5 3v-6a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3v8Z"/></symbol>
- <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15.3A8.5 8.5 0 0 1 8.7 4a8.5 8.5 0 1 0 11.3 11.3Z"/></symbol>
- <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
-</svg>
-
-<header class="top-dock" aria-label="RP Arena 工具栏">
- <div class="brand"><span class="brand-mark"><svg class="icon"><use href="#i-sparkles"/></svg></span><span class="brand-copy"><span class="brand-title">RP Arena</span><span class="brand-subtitle">多模型角色扮演评测台</span></span></div>
- <div class="profile-pill"><label for="profSel">当前方案</label><select id="profSel" title="配置方案（切换时当前方案自动保存）" aria-label="当前配置方案" data-action="profile-load"></select></div>
- <div class="workspace-summary" aria-live="polite"><span class="status-dot"></span><span id="sessionCount">0 个会话</span></div>
- <nav class="top-actions" aria-label="会话工具">
-  <button type="button" class="sec" title="所有卡片撤回最近一轮" aria-label="全部撤回一轮" data-action="undo-all"><svg class="icon"><use href="#i-undo"/></svg><span class="toolbar-label">撤回</span></button>
-  <button type="button" class="warn destructive-compact" title="清空所有卡片历史" aria-label="清空全部历史" data-action="reset-all"><svg class="icon"><use href="#i-reset"/></svg><span class="toolbar-label">清空</span></button>
-  <span class="toolbar-divider" aria-hidden="true"></span>
-  <button type="button" class="sec" aria-label="导出全部会话" data-action="export-sessions"><svg class="icon"><use href="#i-export"/></svg><span class="toolbar-label">导出</span></button>
-  <button type="button" class="sec" aria-label="打开设置" data-action="open-settings"><svg class="icon"><use href="#i-gear"/></svg><span class="toolbar-label">设置</span></button>
-  <button type="button" class="sec icon-action" id="themeBtn" aria-label="切换外观" data-action="toggle-theme"><svg class="icon"><use href="#i-moon"/></svg></button>
-  <a id="gh" href="https://github.com/YatsukiRenka/rp-arena" target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="打开 GitHub 仓库"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
- </nav>
-</header>
-
-<main class="workspace"><div id="grid"></div></main>
-<footer class="broadcast-dock" aria-label="群发消息"><div class="broadcast-field"><span class="broadcast-icon"><svg class="icon"><use href="#i-broadcast"/></svg></span><textarea id="bc" rows="1" aria-label="群发输入" placeholder="向所有会话发送同一条消息…" data-action="broadcast-input"></textarea><span class="broadcast-hint">⌘ ↵ 发送</span><button type="button" aria-label="向所有会话群发" data-action="broadcast"><svg class="icon"><use href="#i-send"/></svg><span>群发</span></button></div></footer>
-
-<div id="settings" class="overlay" role="dialog" aria-modal="true" aria-label="RP Arena 设置"><div class="panel">
- <div class="tabs" role="tablist" aria-label="设置分类">
-  <button type="button" id="tab_ge" class="tab on" role="tab" aria-selected="true" aria-controls="t_ge" data-action="tab" data-tab="ge">通用</button>
-  <button type="button" id="tab_ch" class="tab" role="tab" aria-selected="false" aria-controls="t_ch" data-action="tab" data-tab="ch">渠道</button>
-  <button type="button" id="tab_pr" class="tab" role="tab" aria-selected="false" aria-controls="t_pr" data-action="tab" data-tab="pr">提示词</button>
-  <button type="button" id="tab_us" class="tab" role="tab" aria-selected="false" aria-controls="t_us" data-action="tab" data-tab="us">用量统计</button>
-  <button type="button" id="tab_ab" class="tab" role="tab" aria-selected="false" aria-controls="t_ab" data-action="tab" data-tab="ab">关于</button>
-  <span class="tabs-spacer"></span><button data-action="save-config">保存配置</button><button class="sec" data-action="close-settings">关闭</button>
- </div>
- <div id="t_ge" role="tabpanel" aria-labelledby="tab_ge">
-  <div class="mrow"><span>每行卡片数</span><select id="ge_cols" data-action="general-columns"><option value="0">自动(按宽度铺满)</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select></div>
-  <div class="mrow"><span>卡片最大高度(px)</span><input id="ge_h" type="number" min="220" step="20" data-action="general-height"></div>
-  <div class="mrow"><span>日志等级</span><select id="ge_log" data-action="general-log"><option value="DEBUG">Debug</option><option value="INFO">Info</option><option value="WARNING">Warning</option><option value="ERROR">Error</option></select></div>
-  <p class="hint">桌面端会在该高度以内自动适配视口，保证完整显示两行会话；窄屏保持单列和设定高度。布局保存后生效；日志等级保存后立即生效。主题记在浏览器本地。</p>
-  <hr>
-  <div class="mrow"><span>配置方案</span><select id="pm_sel"></select><button class="sec" data-action="profile-switch">切换</button><button class="sec" title="下载所选方案为独立 JSON 文件(含渠道密钥,注意保管)" data-action="profile-export">导出所选</button><button class="warn" data-action="profile-delete">删除所选</button></div>
-  <div class="mrow"><span>新方案名</span><input id="pm_name" placeholder="输入名称后点右侧按钮"><button class="sec" data-action="profile-new">新建(沿用渠道)</button><button class="sec" data-action="profile-save">当前另存为</button><button class="sec" data-action="profile-rename">重命名所选</button><button class="sec" data-action="profile-import">导入方案文件</button></div>
-  <p class="hint">方案 = 一整套配置(渠道/提示词/卡片)，各方案的对话历史相互独立；导出的方案文件含渠道 api_key，请勿外传。</p>
- </div>
- <div id="t_ch" role="tabpanel" aria-labelledby="tab_ch" hidden><p class="hint">type: openai=OpenAI兼容 · anthropic=Claude原生 · gemini=Gemini原生。模型列表供卡片下拉选择；「测试」会发一条 ping 验证可用性。</p><div id="chBox"></div><button class="sec" data-action="channel-add">+ 添加渠道</button></div>
- <div id="t_pr" role="tabpanel" aria-labelledby="tab_pr" hidden><p class="hint">提示词档案由框架文件、世界书、自定义提示词和替换规则组成。文件路径相对工具目录，点「编辑」直接改内容。</p><div id="prBox"></div><button class="sec" data-action="prompt-add">+ 添加提示词档案</button></div>
- <div id="t_us" role="tabpanel" aria-labelledby="tab_us" hidden>
-  <div class="frow usagefilters"><label>统计方案<select id="us_scope" data-action="usage-scope"><option value="*">全部方案</option></select></label><label>开始日期<input id="us_start" type="date"></label><label>结束日期<input id="us_end" type="date"></label><button data-action="usage-load">查询</button><button class="sec" data-action="usage-clear-dates">全部日期</button><button class="warn" data-action="usage-reset">清空记录</button></div>
-  <div class="frow"><b>用量汇总</b><span class="hint" id="us_profile">打开页签后加载</span></div>
-  <div class="statgrid"><div class="statbox"><div class="lab">请求数</div><div class="n" id="us_requests">—</div><div class="sub">成功完成并写入账本</div></div><div class="statbox"><div class="lab">输入</div><div class="n" id="us_input">—</div><div class="sub">总输入 tokens</div></div><div class="statbox"><div class="lab">输出</div><div class="n" id="us_output">—</div><div class="sub">输出 tokens</div></div><div class="statbox"><div class="lab">缓存创建</div><div class="n" id="us_cache_creation">—</div><div class="sub">cache write</div></div><div class="statbox"><div class="lab">缓存命中</div><div class="n" id="us_cache_read">—</div><div class="sub">cache read</div></div><div class="statbox"><div class="lab">缓存命中率</div><div class="n" id="us_cache_rate">—</div><div class="sub">命中 ÷ 已知缓存输入</div></div></div>
-  <p class="hint">统计独立保存在 usage/ 账本中，撤回、清空或删除会话不会扣除已经发生的调用用量。</p>
-  <div class="tablewrap"><table class="utable"><thead><tr><th>时间</th><th>方案</th><th>卡片</th><th>渠道</th><th>模型</th><th>提示词</th><th>输入</th><th>输出</th><th>思考</th><th>缓存创建</th><th>缓存命中</th><th>耗时</th></tr></thead><tbody id="us_rows"><tr><td colspan="12" class="hint">打开页签后加载</td></tr></tbody></table></div>
- </div>
- <div id="t_ab" role="tabpanel" aria-labelledby="tab_ab" hidden><div class="aboutcard">
-  <h2>RP Arena <span class="hint" id="ab_version"></span></h2><div class="hint">多模型角色扮演提示词并行测试台</div>
-  <div class="aboutgrid"><div class="k">当前方案</div><div id="ab_profile">—</div><div class="k">Python</div><div id="ab_python">—</div><div class="k">日志等级</div><div id="ab_log">—</div><div class="k">运行方式</div><div>仅监听本机 127.0.0.1</div><div class="k">开源许可</div><div><a id="ab_license" href="https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a></div><div class="k">版权所有</div><div id="ab_copyright">Copyright (C) 2026 Yatsuki Renka</div></div>
-  <div class="notice" id="ab_privacy">配置、密钥、会话和统计均保存在本地；应用不包含遥测上传。</div>
-  <div class="updatebox"><div class="updatehead"><b>软件更新</b><span class="hint" id="up_status" role="status" aria-live="polite">尚未检查</span><button class="sec" id="up_check" data-action="update-check">检查更新</button><button id="up_apply" data-action="update-apply" hidden>下载并更新</button></div><div class="updatenotes markdown" id="up_notes"></div><a class="updatelink" id="up_release" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a><div class="hint update-copy">只在点击后连接 GitHub。更新器不会覆盖本地配置、密钥、会话、日志和自定义素材。</div></div>
-  <p class="hint">本程序不提供任何担保。你可以按照 GNU Affero General Public License v3.0 的条款重新分发和/或修改本程序。</p>
-  <div class="aboutlinks"><a href="https://github.com/YatsukiRenka/rp-arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a><a href="https://github.com/YatsukiRenka/rp-arena/blob/main/README.md" target="_blank" rel="noopener noreferrer">使用说明</a><a href="https://github.com/YatsukiRenka/rp-arena/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a></div>
- </div></div>
-</div></div>
-
-<div id="feditor" class="overlay" role="dialog" aria-modal="true" aria-labelledby="fname"><div class="panel" id="fpanel"><div class="file-editor-head"><b id="fname"></b><span></span><button data-action="file-save">保存文件</button><button class="sec" data-action="file-close">关闭</button></div><textarea id="ftext"></textarea></div></div>
-
-<script type="importmap">{
- "imports": {
-  "@rpa/api": "{{ url_for('static', filename='js/api.js', v=app_version) }}",
-  "@rpa/state": "{{ url_for('static', filename='js/state.js', v=app_version) }}",
-  "@rpa/render": "{{ url_for('static', filename='js/render.js', v=app_version) }}",
-  "@rpa/sessions": "{{ url_for('static', filename='js/sessions.js', v=app_version) }}",
-  "@rpa/settings": "{{ url_for('static', filename='js/settings.js', v=app_version) }}",
-  "@rpa/about": "{{ url_for('static', filename='js/about.js', v=app_version) }}"
- }
-}</script>
-<script type="module" src="{{ url_for('static', filename='js/main.js', v=app_version) }}"></script>
+ <div id="app"></div>
+ <script type="module" src="{{ url_for('static', filename='dist/app.js', v=app_version) }}"></script>
 </body>
 </html>

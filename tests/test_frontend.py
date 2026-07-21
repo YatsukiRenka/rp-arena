@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: AGPL-3.0-only
+import json
+from pathlib import Path
 import unittest
 
 import rp_arena
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class FrontendLayoutTests(unittest.TestCase):
@@ -17,68 +22,74 @@ class FrontendLayoutTests(unittest.TestCase):
         finally:
             response.close()
 
-    def test_index_uses_versioned_static_assets(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        page = response.get_data(as_text=True)
-        self.assertNotIn('<style', page)
-        self.assertNotIn('<script>', page)
-        self.assertIn('type="importmap"', page)
-        self.assertIn('type="module"', page)
-        self.assertNotRegex(page, r'\son(?:click|change|input|keydown)\s*=')
-        for asset in (
-            'css/tokens.css', 'css/app.css', 'css/settings.css',
-            'js/api.js', 'js/state.js', 'js/render.js', 'js/sessions.js',
-            'js/settings.js', 'js/about.js', 'js/main.js',
-        ):
-            self.assertIn(f'/static/{asset}?v={rp_arena.APP_VERSION}', page)
+    def source(self, path):
+        return (ROOT / path).read_text(encoding='utf-8')
 
-    def test_static_assets_are_served(self):
-        for asset in ('css/tokens.css', 'css/app.css', 'css/settings.css',
-                      'js/api.js', 'js/state.js', 'js/render.js',
-                      'js/sessions.js', 'js/settings.js', 'js/about.js',
-                      'js/main.js'):
+    def test_index_mounts_versioned_vue_build(self):
+        page = self.get_text('/')
+        self.assertIn('<div id="app"></div>', page)
+        self.assertIn('type="module"', page)
+        self.assertIn(
+            f'/static/dist/app.js?v={rp_arena.APP_VERSION}', page)
+        self.assertIn(
+            f'/static/dist/app.css?v={rp_arena.APP_VERSION}', page)
+        self.assertNotIn('type="importmap"', page)
+        self.assertNotIn('/static/js/', page)
+        self.assertNotRegex(page, r'\son(?:click|change|input|keydown)\s*=')
+
+    def test_production_assets_are_served(self):
+        for asset in ('dist/app.css', 'dist/app.js'):
             with self.subTest(asset=asset):
                 response = self.client.get('/static/' + asset)
                 try:
                     self.assertEqual(response.status_code, 200)
+                    self.assertGreater(len(response.data), 1000)
                 finally:
                     response.close()
 
-    def test_review_optimizations_are_present(self):
-        page = self.get_text('/')
-        self.assertIn('id="i-stop"', page)
-        self.assertIn('aria-label="向所有会话群发"', page)
-        self.assertIn('class="top-dock"', page)
-        self.assertIn('class="broadcast-dock"', page)
-        self.assertIn('id="up_status" role="status" aria-live="polite"', page)
+    def test_vite_build_has_stable_outputs_and_api_proxy(self):
+        config = self.source('vite.config.ts')
+        self.assertIn("entryFileNames: 'app.js'", config)
+        self.assertIn("'app.css'", config)
+        self.assertIn("'/api'", config)
+        self.assertIn('VITE_BACKEND_TARGET', config)
 
-        sessions = self.get_text('/static/js/sessions.js')
-        self.assertIn('new AbortController()', sessions)
-        self.assertIn('signal: controller.signal', sessions)
-        self.assertIn('function sendOrStop', sessions)
+        package = json.loads(self.source('package.json'))
+        self.assertEqual(package['dependencies']['vue'], '3.5.40')
+        self.assertIn('vite', package['scripts']['dev'])
+        self.assertIn('vue-tsc', package['scripts']['typecheck'])
+        self.assertIn('vite build', package['scripts']['build'])
 
-        state = self.get_text('/static/js/state.js')
-        self.assertIn('activeSends: new Map()', state)
+    def test_vue_source_preserves_core_interaction_contracts(self):
+        app = self.source('frontend/src/App.vue')
+        self.assertIn('<SessionGrid', app)
+        self.assertIn('<SettingsDialog', app)
 
-        render = self.get_text('/static/js/render.js')
-        self.assertIn('const autoMin =', render)
-        self.assertIn('Math.min(autoFit, itemCount)', render)
+        store = self.source('frontend/src/stores/arena.ts')
+        self.assertIn('new AbortController()', store)
+        self.assertIn('activeSends: new Map()', store)
+        self.assertIn("streamSession(id, content", store)
+        self.assertIn("postJson('/api/config'", store)
 
-        settings = self.get_text('/static/js/settings.js')
-        self.assertIn('function trapDialogFocus', settings)
-        main = self.get_text('/static/js/main.js')
-        self.assertIn("'ArrowLeft'", main)
+        client = self.source('frontend/src/api/client.ts')
+        self.assertIn("fetch('/api/send'", client)
+        self.assertIn('signal,', client)
+        self.assertIn('parseSseBlock', client)
 
-    def test_frontend_uses_native_modules_without_inline_handlers(self):
-        page = self.get_text('/')
-        self.assertIn('@rpa/api', page)
-        self.assertIn('js/main.js', page)
+        settings = self.source('frontend/src/components/SettingsDialog.vue')
+        self.assertIn("'ArrowLeft'", settings)
+        self.assertIn("event.key !== 'Tab'", settings)
 
-        for asset in ('render.js', 'sessions.js', 'settings.js', 'about.js', 'main.js'):
-            source = self.get_text('/static/js/' + asset)
-            self.assertIn("from '@rpa/", source)
-            self.assertNotRegex(source, r'\son(?:click|change|input|keydown)\s*=')
+    def test_frontend_sources_are_typed_vue_components(self):
+        component_files = sorted((ROOT / 'frontend/src/components').rglob('*.vue'))
+        self.assertGreaterEqual(len(component_files), 10)
+        for path in component_files:
+            with self.subTest(path=path.name):
+                source = path.read_text(encoding='utf-8')
+                self.assertIn('<template>', source)
+                self.assertIn('lang="ts"', source)
+                self.assertNotRegex(
+                    source, r'\son(?:click|change|input|keydown)\s*=')
 
 
 if __name__ == '__main__':

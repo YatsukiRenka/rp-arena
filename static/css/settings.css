@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 .overlay{display:none;position:fixed;inset:0;z-index:50;overflow-y:auto;padding:24px;background:var(--overlay);animation:overlay-in .18s var(--ease-out)}
+.overlay.is-open{display:block}
 .panel{width:min(1080px,100%);min-height:min(760px,calc(100dvh - 48px));margin:0 auto;padding:18px;border:1px solid var(--glass-edge);border-radius:var(--radius-shell);background:var(--glass);box-shadow:0 34px 100px rgba(0,0,0,.32);animation:materialize .28s var(--ease-move);transform-origin:center}
 .tabs{position:sticky;top:-18px;z-index:4;display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:-18px -18px 18px;padding:14px 16px;border-bottom:1px solid var(--border2);border-radius:var(--radius-shell) var(--radius-shell) 0 0;background:var(--glass-strong)}
 .tabs::before{content:"设置";margin-right:8px;font-size:18px;font-weight:720;letter-spacing:-.018em}
@@ -15,6 +16,7 @@
 .frow{display:flex;gap:8px;margin:7px 0;align-items:center;flex-wrap:wrap}
 .frow input,.frow select{flex:1;min-width:0}
 .frow .fx{flex:0 0 auto}
+.head-spacer{flex:1}.collapsible-head{cursor:default}.collapse-label{padding:0;background:transparent;color:var(--fg);font-weight:700}.collapse-label:hover{background:transparent!important;color:var(--accent)!important}.compact-input{max-width:190px}.tiny-input{max-width:110px}.base-label,.file-label{min-width:110px}.prompt-persona textarea,.preview-output{margin-top:7px}.prompt-explain{margin:10px 0}.preview-output{height:280px;font-family:var(--mono);font-size:12px}.st.ok{color:var(--success)}.st.error{color:var(--err)}
 .frow[data-action="toggle-channel"],.frow[data-action="toggle-prompt"]{cursor:pointer}
 .mrow{display:flex;gap:10px;align-items:center;margin:10px 0}
 .mrow>span{width:120px;flex:0 0 auto;color:var(--muted);font-size:12px}
@@ -48,7 +50,7 @@
 .updatehead{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 .updatehead .hint{flex:1}
 .updatenotes{display:none;margin-top:11px;padding:10px;border-radius:var(--radius-control);background:var(--bg-raised);font-size:12px}
-.updatelink{display:none;margin-top:10px;font-size:12px}
+.updatenotes.update-notes-visible{display:block}.updatelink{display:none;margin-top:10px;font-size:12px}.updatelink.update-link-visible{display:inline-block}
 .update-copy{margin-top:8px}
 .aboutlinks{display:flex;gap:14px;flex-wrap:wrap;margin-top:14px;font-size:13px}
 .file-editor-head{display:flex;gap:8px;align-items:center}

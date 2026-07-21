@@ -9,6 +9,10 @@ logs/
 assets/
 server.log
 .updates/
+node_modules/
+.vite/
+.chrome-cdp-profile/
+.chrome-profile/
 
 # Python
 __pycache__/

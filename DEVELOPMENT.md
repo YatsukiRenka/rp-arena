@@ -4,7 +4,7 @@
 
 ## 总体结构
 
-当前为零构建、零前端框架:`rp_arena.py`(Flask 服务端)+ `templates/`、`static/`(原生 HTML/CSS/JS)+ `updater.py`(独立更新与回滚进程)。前端资源由 Flask 直接提供，静态资源 URL 带 `APP_VERSION` 查询参数；**改模板或静态资源后刷新浏览器即生效，改 rp_arena.py 必须重启进程**。
+当前为 `rp_arena.py`（Flask 服务端）+ `frontend/`（Vue 3 + TypeScript）+ Vite 构建链 + `updater.py`（独立更新与回滚进程）。开发时 Vite 提供 HMR 并把相对 `/api/*` 代理给 Flask；生产与 Release 提交固定名的 `static/dist/app.js`、`static/dist/app.css`，仍由 Flask 直接提供并附带 `APP_VERSION` 查询参数。**Node.js 只用于开发和 CI，最终用户启动、内置更新和回滚仍只依赖 Python**；改 Vue/TS/CSS 源码后需重新构建生产产物，改 `rp_arena.py` 必须重启进程。
 
 运行期数据统一在 `data/`(全部 gitignore;`migrate_data_layout()` 在模块导入时把旧版顶层的 config.json/configs/state/usage/logs 整体搬入,新旧同存时不合并):
 
@@ -36,15 +36,15 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
 | 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
 
-## 前端(templates/ + static/)
+## 前端（Vue 3 + TypeScript）
 
-- 全局:`S`(会话+历史)`CFG`(配置)`PROFS`(方案列表);`refresh()` 三者并取。
-- 渲染:`render()` 全量(保留滚动位置与输入草稿),`renderCard(i)` 单卡局部重绘(卡内下拉改动只走这个,避免页面弹顶)。
-- 消息:`md()` 是安全转义后的逐行轻量 Markdown 解析器(围栏/行内代码、标题、粗斜体、删除线、引用、列表、分隔线和 HTTP(S) 链接);未闭合围栏也会作为代码块显示,适合流式增量重绘。每条消息 mfoot 带复制按钮;AI 消息带「N tok · X.Xs」,点开 `metaPop` 明细浮窗;发送失败信息存 `S[i].err`,随卡片重绘保留,下次成功清除。
-- 发送:`send()` 读 SSE,文本增量按动画帧即时重绘 Markdown;收到 `done.message` 后直接写入本地状态并单卡重绘,复制按钮、token、耗时立即可用,不再等待第二次 `/api/sessions`。旧服务端和失败路径仍回退到会话刷新;流结束后若既无 done 也无 e 事件 → 按「服务端无有效响应」处理。
-- 设置:通用页可调整布局和日志等级;渠道 `drawCh`/提示词 `drawPr` 均为折叠卡片(`CH_OPEN`/`PR_OPEN` 状态,键=id);**改渠道/档案 id 走 `chRename`/`prRename`,引用它的卡片自动跟随**;替换规则为逐条「查找→替换」行编辑;`importCard`/`exportCard` 对接风月平台游戏卡 JSON(`CARD_TPL` 为模板骨架,导入提取 `pre_prompt`+`world_book` 写入 assets/);方案管理 `profAct`/`exportProf`/`importProf`/`renameProf`。
-- 用量/关于:`loadUsage()` 按全部/单方案及起止日期读取 `/api/usage`,汇总瓷砖展示请求数、输入/输出 token、缓存创建/命中 token 与缓存命中率,表格为逐条请求日志(估算行以 `~` 标注、近似日期以 `≈` 标注、缺失字段显示 `—`);`resetUsage()` 确认后调 `POST /api/usage/reset` 清空全部账本;`loadAbout()` 读取 `/api/about`,不暴露路径、密钥或消息正文,并显示 `AGPL-3.0-only`、版权声明与完整许可证入口;更新检查保持手动触发,Release notes 复用 `md()` 渲染,`applyUpdate()` 保存当前配置后才请求安装。
-- 响应式:`applyGrid()` 根据视口计算当前可容纳的卡片数,设置中的列数作为上限;CSS 在 900/640/380px 调整顶栏、卡片头、设置弹层、统计表、关于/更新区与文件编辑器,避免窄屏横向溢出。
+- 边界：组件不直接散落 fetch；`frontend/src/api/client.ts` 统一 JSON 错误、POST 和 SSE 解码，`stores/arena.ts` 隐藏 Flask `/api/*`、活动请求、会话刷新和配置保存。后端 API 是前后端之间的稳定 seam。
+- 状态：`arena.state` 保存会话、配置、方案、活动发送、临时用户消息和流式文本；组件通过 store 方法执行 CRUD。活动发送期间刷新只更新配置与方案，会话刷新延后到流结束，避免覆盖流式 UI。
+- 消息：`lib/markdown.ts` 先安全转义再做轻量 Markdown（围栏/行内代码、标题、粗斜体、删除线、引用、列表、分隔线和 HTTP(S) 链接）；`MessageBubble.vue` 负责复制与 token/耗时明细。
+- 发送：`api/client.ts::streamSession` 处理 CRLF/LF SSE 分块；store 使用 `AbortController` 中止、处理 `d/retry/e/done` 事件，成功时直接采用 `done.message`，失败时回退刷新对应会话。
+- 组件：主页拆为 `AppHeader`、`SessionGrid`、`SessionCard`、`BroadcastDock`；设置按通用、渠道、提示词、用量和关于拆分。渠道/档案 id 重命名仍同步更新所有卡片引用；游戏卡与方案导入导出、文件编辑、提示词预览、模型测试和软件更新均保留。
+- 样式：现阶段继续复用 `static/css/{tokens,app,settings}.css`，由 Vite 汇总为单个 `static/dist/app.css`；组件保留既有 class 契约，视觉重构可在不碰 API/store 的情况下单独进行。
+- 响应式：`SessionGrid.vue` 通过 `ResizeObserver` 与视口高度计算列数和双行卡片高度；CSS 继续处理桌面、窄屏、触摸、减少动态、减少透明度和高对比度偏好。
 
 ## 更新器(updater.py)
 
@@ -54,25 +54,25 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 - `requirements.txt` 内容变化时才运行 pip;新服务必须在限定时间内从 `/api/about` 返回目标版本,否则终止新服务、恢复备份并重启旧版本。
 - Windows 使用独立可见控制台承载更新后的服务,方便继续用 `Ctrl+C` 停止;其他平台把独立更新过程的控制台输出写入 `.updates/updater-console.log`。
 
-## 前端目录
+## 前端目录与命令
 
-前端保持**无框架、无构建**，按页面结构、样式领域和脚本职责拆分：
+前端源码与生产产物分离：
 
 ```
-templates/index.html       # 只保留页面语义结构和弹层骨架
-static/css/tokens.css      # 主题变量、颜色与尺寸
-static/css/app.css         # 主页卡片、消息和通用控件
-static/css/settings.css    # 设置、用量、关于和更新界面
-static/js/api.js           # fetch 与统一 POST 请求
-static/js/state.js         # S/CFG/PROFS 和本地 UI 状态
-static/js/render.js        # 卡片、消息和 Markdown 渲染
-static/js/sessions.js      # 发送、群发、撤回、清空、导出
-static/js/settings.js      # 通用、渠道、提示词、方案和文件编辑
-static/js/about.js         # 用量、关于、主题和软件更新
-static/js/main.js          # 初始化与事件绑定
+frontend/index.html        # Vite 开发入口
+frontend/src/main.ts       # Vue 启动与全局 CSS 导入
+frontend/src/api/          # Flask API 与 SSE 适配层
+frontend/src/stores/       # 应用状态与领域操作
+frontend/src/components/   # 页面和设置领域组件
+frontend/src/lib/          # 无 UI 的安全 Markdown 等纯函数
+static/css/                # 现有视觉源码，Vite 统一打包
+static/dist/app.{js,css}   # 已提交的固定名生产产物
+templates/index.html       # Flask 生产入口，只挂载 Vue 和 dist
+vite.config.ts             # HMR 代理与稳定生产输出
+tsconfig*.json             # 浏览器源码与 Vite 配置类型检查
 ```
 
-各脚本作为独立的原生浏览器文件按顺序加载，共享少量应用状态；动态卡片和设置表单仍使用原生 DOM 事件，不引入 React/Vue、状态库或打包工具。Flask 使用 `templates/` 与内置 `static/`，静态资源 URL 带 `APP_VERSION` 查询参数，避免升级后浏览器继续使用旧缓存。新增或删除前端文件时必须同步更新 `update_manifest.json`。
+开发环境先运行 Python 后端，再运行 `npm install`（后续使用 `npm ci`）与 `npm run dev`，访问 Vite 输出的 `http://127.0.0.1:5173`；可用 `VITE_BACKEND_TARGET` 覆盖默认代理目标 `http://127.0.0.1:7860`。提交前运行 `npm run typecheck` 与 `npm run build`，并提交更新后的固定名 dist；CI 会重新构建并以 `git diff --exit-code -- static/dist` 检查可复现性。新增或删除任何非 `.github` 的受管源码/产物都必须同步更新 `update_manifest.json`。
 
 ## 配置字段速查
 
@@ -82,7 +82,7 @@ static/js/main.js          # 初始化与事件绑定
 
 本软件后续每一次功能更改或 Debug 修复都必须同步到用户可访问的测试环境后再交付,不能只停留在源码:
 
-1. 运行与改动范围相称的自动化测试、语法检查和 `git diff --check`。
+1. 前端改动运行 `npm ci`、`npm run typecheck`、`npm run build`；再运行与改动范围相称的 Python 自动化测试、语法检查和 `git diff --check`。
 2. 仅改 `templates/` 或 `static/` 时确认运行实例能读取最新文件并提示浏览器刷新；改 `rp_arena.py`、依赖或启动逻辑时，先确认 7860 端口对应的旧实例，再重启本地测试服务。
 3. 请求 `/api/about` 做健康检查,并验证本次涉及的页面或 API 已来自当前工作区版本。
 4. 向用户提供测试地址、已同步状态、验证重点和已知限制;用户测试通过前不发布版本。
@@ -90,9 +90,9 @@ static/js/main.js          # 初始化与事件绑定
 ## 发布流程(GitHub Actions 自动发布)
 
 1. 更新 `APP_VERSION`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。
-2. 本地自查:`python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z`。
+2. 本地自查:`npm ci` + `npm run build` + `git diff --exit-code -- static/dist` + `python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z`。
 3. 中文 commit → `git tag -a vX.Y.Z` → `git push origin main vX.Y.Z`。
-4. 推送标签后 `.github/workflows/release.yml` 自动执行:测试 → 校验 `APP_VERSION`/受管清单与标签一致 → `git archive` 打 zip(`.gitattributes` 用 export-ignore 把 `.github` 与自身排除出归档,保证归档与受管清单一致且天然无密钥)→ `--check-archive` 核对 → `.github/release_notes.py` 从 CHANGELOG 提取该版本段生成说明(自动附「推荐使用页面内置自动更新」提示与 CHANGELOG 链接)→ 创建 Release 并上传资产。
+4. 推送标签后 `.github/workflows/release.yml` 自动执行:安装 Node/Python 依赖 → TypeScript 检查与 Vite 生产构建（核对提交的 dist 可复现）→ Python 测试 → 校验 `APP_VERSION`/受管清单与标签一致 → `git archive` 打 zip(`.gitattributes` 用 export-ignore 把 `.github` 与自身排除出归档,保证归档与受管清单一致且天然无密钥)→ `--check-archive` 核对 → `.github/release_notes.py` 从 CHANGELOG 提取该版本段生成说明(自动附「推荐使用页面内置自动更新」提示与 CHANGELOG 链接)→ 创建 Release 并上传资产。
 5. 发布后确认资产已生成 `sha256:` digest(内置更新器拒绝安装无摘要的资产);Action 失败时按日志修复,删除远端标签重打。
 
 ## MCP 方向(暂不内置)
