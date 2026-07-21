@@ -7,7 +7,7 @@
  --bg:#0b0b0d;--bg-raised:#121216;--panel:#1c1c1e;--panel-solid:#1c1c1e;--surface:#242426;
  --surface-2:#2c2c2e;--input-bg:rgba(118,118,128,.18);--input-bd:rgba(255,255,255,.10);
  --border:rgba(255,255,255,.12);--border2:rgba(255,255,255,.075);--fg:#f5f5f7;
- --muted:rgba(235,235,245,.62);--tertiary:rgba(235,235,245,.34);--accent:#0a84ff;
+ --muted:rgba(235,235,245,.72);--tertiary:rgba(235,235,245,.52);--accent:#0a84ff;
  --accent-hover:#409cff;--accent-fg:#fff;--accent-soft:rgba(10,132,255,.16);--user:#f5f5f7;
  --lab:#64d2ff;--warn:#ff453a;--warn-soft:rgba(255,69,58,.16);--live:#ff9f0a;
  --success:#30d158;--dash:rgba(255,255,255,.18);--overlay:rgba(0,0,0,.48);--err:#ff6961;
@@ -22,7 +22,7 @@ body.light{
  --bg:#f2f2f7;--bg-raised:#f7f7fa;--panel:#fff;--panel-solid:#fff;--surface:#fff;
  --surface-2:#f2f2f7;--input-bg:rgba(118,118,128,.11);--input-bd:rgba(60,60,67,.14);
  --border:rgba(60,60,67,.18);--border2:rgba(60,60,67,.10);--fg:#1d1d1f;
- --muted:rgba(60,60,67,.64);--tertiary:rgba(60,60,67,.34);--accent:#007aff;
+ --muted:rgba(60,60,67,.72);--tertiary:rgba(60,60,67,.52);--accent:#007aff;
  --accent-hover:#006ee6;--accent-soft:rgba(0,122,255,.11);--user:#1d1d1f;--lab:#0066cc;
  --warn:#ff3b30;--warn-soft:rgba(255,59,48,.11);--live:#ff9500;--success:#248a3d;
  --dash:rgba(60,60,67,.22);--overlay:rgba(0,0,0,.24);--err:#d70015;--shadow:rgba(0,0,0,.16);
@@ -30,7 +30,7 @@ body.light{
  --glass-stroke:rgba(255,255,255,.82);--card-glass:rgba(255,255,255,.86);color-scheme:light;
 }
 html,body{min-width:0;max-width:100%;overflow-x:hidden}
-html{font-family:var(--font);font-size:16px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+html{font-family:var(--font);font-size:16px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-optical-sizing:auto}
 body{position:relative;isolation:isolate;margin:0;min-height:100vh;min-height:100dvh;background:var(--bg);color:var(--fg)}
 body::before{content:"";position:fixed;z-index:-1;inset:-18%;pointer-events:none;background:
  radial-gradient(circle at 10% 20%,rgba(10,132,255,.28),transparent 25%),
@@ -45,4 +45,5 @@ svg.icon{width:16px;height:16px;display:block;fill:none;stroke:currentColor;stro
 .svg-sprite{position:absolute;width:0;height:0;overflow:hidden}
 
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+@media (prefers-reduced-transparency:reduce){:root{--glass:#1c1c1e;--glass-strong:#151519;--card-glass:#1c1c1e}body.light{--glass:#fff;--glass-strong:#f7f7fa;--card-glass:#fff}.sidebar,.broadcast-dock,.card,.mpop,.pop,.panel{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
 @media (prefers-contrast:more){:root{--border:rgba(255,255,255,.34);--muted:rgba(255,255,255,.78)}body.light{--border:rgba(0,0,0,.38);--muted:rgba(0,0,0,.72)}}

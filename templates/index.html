@@ -15,6 +15,7 @@
  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2L12 3Z"/><path d="m18 13 .8 2.2L21 16l-2.2.8L18 19l-.8-2.2L15 16l2.2-.8L18 13Z"/><path d="m5 14 .7 1.8 1.8.7-1.8.7L5 19l-.7-1.8-1.8-.7 1.8-.7L5 14Z"/></symbol>
  <symbol id="i-broadcast" viewBox="0 0 24 24"><path d="M8.5 8.5a5 5 0 0 0 0 7"/><path d="M5.5 5.5a9 9 0 0 0 0 13"/><circle cx="12" cy="12" r="2"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
  <symbol id="i-send" viewBox="0 0 24 24"><path d="m21 3-8.7 18-2.1-7.2L3 10.7 21 3Z"/><path d="m10.2 13.8 4.5-4.5"/></symbol>
+ <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 8 4.5 12 9 16"/><path d="M5 12h8a6 6 0 0 1 6 6"/></symbol>
  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.7 9A8 8 0 1 1 4 14"/><path d="M4.7 4.5V9h4.5"/></symbol>
  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V3m0 0L8 7m4-4 4 4"/><path d="M5 13v6h14v-6"/></symbol>
@@ -51,10 +52,10 @@
   </div>
  </aside>
  <button type="button" class="sidebar-scrim" aria-label="关闭侧边栏" onclick="toggleSidebar(false)"></button>
- <button type="button" class="mobile-sidebar-trigger" aria-label="打开侧边栏" onclick="toggleSidebar(true)"><svg class="icon"><use href="#i-sidebar"/></svg></button>
+ <button type="button" class="mobile-sidebar-trigger" aria-label="打开侧边栏" aria-expanded="false" onclick="toggleSidebar(true)"><svg class="icon"><use href="#i-sidebar"/></svg></button>
  <main class="workspace">
   <div id="grid"></div>
-  <footer class="broadcast-dock" aria-label="群发消息"><div class="broadcast-field"><span class="broadcast-icon"><svg class="icon"><use href="#i-broadcast"/></svg></span><textarea id="bc" rows="1" aria-label="群发输入" placeholder="向所有会话发送同一条消息…" oninput="fitComposer(this)"></textarea><span class="broadcast-hint">⌘ ↵ 发送</span><button type="button" class="primary-action" onclick="broadcast()"><svg class="icon"><use href="#i-send"/></svg><span>群发</span></button></div></footer>
+  <footer class="broadcast-dock" aria-label="群发消息"><div class="broadcast-field"><span class="broadcast-icon"><svg class="icon"><use href="#i-broadcast"/></svg></span><textarea id="bc" rows="1" aria-label="群发输入" placeholder="向所有会话发送同一条消息…" oninput="fitComposer(this)"></textarea><span class="broadcast-hint">⌘ ↵ 发送</span><button type="button" class="primary-action" aria-label="向所有会话群发" onclick="broadcast()"><svg class="icon"><use href="#i-send"/></svg><span>群发</span></button></div></footer>
  </main>
 </div>
 
@@ -90,13 +91,13 @@
   <h2>RP Arena <span class="hint" id="ab_version"></span></h2><div class="hint">多模型角色扮演提示词并行测试台</div>
   <div class="aboutgrid"><div class="k">当前方案</div><div id="ab_profile">—</div><div class="k">Python</div><div id="ab_python">—</div><div class="k">日志等级</div><div id="ab_log">—</div><div class="k">运行方式</div><div>仅监听本机 127.0.0.1</div><div class="k">开源许可</div><div><a id="ab_license" href="https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0-only</a></div><div class="k">版权所有</div><div id="ab_copyright">Copyright (C) 2026 Yatsuki Renka</div></div>
   <div class="notice" id="ab_privacy">配置、密钥、会话和统计均保存在本地；应用不包含遥测上传。</div>
-  <div class="updatebox"><div class="updatehead"><b>软件更新</b><span class="hint" id="up_status">尚未检查</span><button class="sec" id="up_check" onclick="checkUpdate()">检查更新</button><button id="up_apply" onclick="applyUpdate()" hidden>下载并更新</button></div><div class="updatenotes markdown" id="up_notes"></div><a class="updatelink" id="up_release" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a><div class="hint" style="margin-top:8px">只在点击后连接 GitHub。更新器不会覆盖本地配置、密钥、会话、日志和自定义素材。</div></div>
+  <div class="updatebox"><div class="updatehead"><b>软件更新</b><span class="hint" id="up_status" role="status" aria-live="polite">尚未检查</span><button class="sec" id="up_check" onclick="checkUpdate()">检查更新</button><button id="up_apply" onclick="applyUpdate()" hidden>下载并更新</button></div><div class="updatenotes markdown" id="up_notes"></div><a class="updatelink" id="up_release" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a><div class="hint" style="margin-top:8px">只在点击后连接 GitHub。更新器不会覆盖本地配置、密钥、会话、日志和自定义素材。</div></div>
   <p class="hint">本程序不提供任何担保。你可以按照 GNU Affero General Public License v3.0 的条款重新分发和/或修改本程序。</p>
   <div class="aboutlinks"><a href="https://github.com/YatsukiRenka/rp-arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a><a href="https://github.com/YatsukiRenka/rp-arena/blob/main/README.md" target="_blank" rel="noopener noreferrer">使用说明</a><a href="https://github.com/YatsukiRenka/rp-arena/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a></div>
  </div></div>
 </div></div>
 
-<div id="feditor" class="overlay" role="dialog" aria-modal="true" aria-labelledby="fname"><div class="panel" id="fpanel"><div style="display:flex;gap:8px;align-items:center"><b id="fname"></b><span style="flex:1"></span><button onclick="saveFile()">保存文件</button><button class="sec" onclick="$('feditor').style.display='none'">关闭</button></div><textarea id="ftext"></textarea></div></div>
+<div id="feditor" class="overlay" role="dialog" aria-modal="true" aria-labelledby="fname"><div class="panel" id="fpanel"><div style="display:flex;gap:8px;align-items:center"><b id="fname"></b><span style="flex:1"></span><button onclick="saveFile()">保存文件</button><button class="sec" onclick="closeFileEditor()">关闭</button></div><textarea id="ftext"></textarea></div></div>
 
 <script defer src="{{ url_for('static', filename='js/api.js', v=app_version) }}"></script>
 <script defer src="{{ url_for('static', filename='js/state.js', v=app_version) }}"></script>

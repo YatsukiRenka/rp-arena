@@ -65,9 +65,11 @@ function applyGrid(){
  const width=Math.max(g.clientWidth||window.innerWidth||360,280);
  const style=getComputedStyle(g);
  const available=Math.max(Math.min(width,1920)-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),240);
- const minCard=available>=1280?330:300;
- const fit=Math.max(1,Math.floor((available+12)/(minCard+12)));
- const cols=requested>0?Math.min(requested,fit):fit;
+ const autoMin=available>=1280?400:320;
+ const autoFit=Math.max(1,Math.floor((available+12)/(autoMin+12)));
+ const denseFit=Math.max(1,Math.floor((available+12)/(300+12)));
+ const itemCount=Math.max(1,S.length+1);
+ const cols=requested>0?Math.min(requested,denseFit):Math.min(autoFit,itemCount);
  g.style.gridTemplateColumns=`repeat(${cols},minmax(0,1fr))`;
  const h=cardH();
  for(const el of g.querySelectorAll('.card,#addcard')){
@@ -111,7 +113,7 @@ function cardHtml(s,i){
  s.messages.forEach((m,k)=>{h+=messageHtml(s,m,k);});
  if(!s.messages.length&&!s.err)h+=`<div class="empty-history"><svg class="icon"><use href="#i-bubble"/></svg><b>等待第一条消息</b><span>独立输入，或使用页面底部群发与全部模型同时开始。</span></div>`;
  if(s.err)h+=`<div class="a err">${esc(s.err)}</div>`;
- h+=`</div><div class="row"><textarea id="in_${s.id}" rows="1" aria-label="会话 #${esc(s.id)} 输入" placeholder="输入消息…" oninput="fitComposer(this)" onkeydown="cardKeydown(event,'${s.id}')"></textarea><button title="发送（⌘↵）" aria-label="发送到会话 #${esc(s.id)}" onclick="send('${s.id}')"><svg class="icon"><use href="#i-send"/></svg></button></div>`;
+ h+=`</div><div class="row"><textarea id="in_${s.id}" rows="1" aria-label="会话 #${esc(s.id)} 输入" placeholder="输入消息…" oninput="fitComposer(this)" onkeydown="cardKeydown(event,'${s.id}')"></textarea><button id="send_${s.id}" class="send-button" title="发送（⌘↵）" aria-label="发送到会话 #${esc(s.id)}" onclick="sendOrStop('${s.id}')"><svg class="icon"><use href="#i-send"/></svg></button></div>`;
  return h;}
 
 function createCardElement(s,i,draft=''){
@@ -137,5 +139,5 @@ function renderCard(i){
  const draft=$('in_'+s.id)?.value||'';
  c.innerHTML=cardHtml(s,i);if(draft)$('in_'+s.id).value=draft;
  const hist=c.querySelector('.hist');hist.scrollTop=hist.scrollHeight;c.classList.toggle('compact-card',cardH()<360);}
-function cardKeydown(e,id){if(e.key=='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();send(id);}}
+function cardKeydown(e,id){if(e.key=='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();sendOrStop(id);}}
 function fitComposer(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,96)+'px';}

@@ -9,6 +9,14 @@ class FrontendLayoutTests(unittest.TestCase):
     def setUp(self):
         self.client = rp_arena.app.test_client()
 
+    def get_text(self, path):
+        response = self.client.get(path)
+        try:
+            self.assertEqual(response.status_code, 200)
+            return response.get_data(as_text=True)
+        finally:
+            response.close()
+
     def test_index_uses_versioned_static_assets(self):
         response = self.client.get('/')
         self.assertEqual(response.status_code, 200)
@@ -33,6 +41,30 @@ class FrontendLayoutTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                 finally:
                     response.close()
+
+    def test_review_optimizations_are_present(self):
+        page = self.get_text('/')
+        self.assertIn('id="i-stop"', page)
+        self.assertIn('aria-label="向所有会话群发"', page)
+        self.assertIn('aria-expanded="false"', page)
+        self.assertIn('id="up_status" role="status" aria-live="polite"', page)
+
+        sessions = self.get_text('/static/js/sessions.js')
+        self.assertIn('new AbortController()', sessions)
+        self.assertIn('signal:controller.signal', sessions)
+        self.assertIn('function sendOrStop', sessions)
+
+        state = self.get_text('/static/js/state.js')
+        self.assertIn('const ACTIVE_SENDS=new Map()', state)
+
+        render = self.get_text('/static/js/render.js')
+        self.assertIn('const autoMin=', render)
+        self.assertIn('Math.min(autoFit,itemCount)', render)
+
+        settings = self.get_text('/static/js/settings.js')
+        self.assertIn('function trapDialogFocus', settings)
+        main = self.get_text('/static/js/main.js')
+        self.assertIn("['ArrowLeft','ArrowRight','Home','End']", main)
 
 
 if __name__ == '__main__':

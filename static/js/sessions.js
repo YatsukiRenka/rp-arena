@@ -60,10 +60,20 @@ async function saveParams(id){
  await post('/api/config',CFG);$('c_'+id).querySelector('.pop')?.remove();
 }
 
+function setSendButtonState(id,sending){
+ const button=$('send_'+id);if(!button)return;
+ button.dataset.sending=String(sending);
+ button.title=sending?'停止生成':'发送（⌘↵）';
+ button.setAttribute('aria-label',sending?'停止会话 #'+id+' 生成':'发送到会话 #'+id);
+ button.querySelector('use')?.setAttribute('href',sending?'#i-stop':'#i-send');
+}
+function stopSend(id){ACTIVE_SENDS.get(id)?.abort();}
+function sendOrStop(id){if(ACTIVE_SENDS.has(id))stopSend(id);else send(id);}
+
 async function send(id,text){
  const ta=$('in_'+id);const t=(text!==undefined?text:(ta?.value||'')).trim();
  if(!t||ACTIVE_SENDS.has(id))return;
- ACTIVE_SENDS.add(id);
+ const controller=new AbortController();ACTIVE_SENDS.set(id,controller);setSendButtonState(id,true);
  const card=$('c_'+id);card?.classList.add('busy');card?.setAttribute('aria-busy','true');
  const hist=$('h_'+id);
  const ud=document.createElement('div');ud.className='u';ud.innerHTML=`<div class="markdown">${md(t)}</div>`;hist.appendChild(ud);
@@ -71,11 +81,11 @@ async function send(id,text){
  const liveBody=document.createElement('div');liveBody.className='markdown';ad.appendChild(liveBody);hist.appendChild(ad);
  hist.scrollTop=hist.scrollHeight;
  if(text===undefined&&ta){ta.value='';fitComposer(ta);}
- let retries=[],fatal=null,doneOk=false,doneMessage=null,res=null,liveText='',paintQueued=false;
+ let retries=[],fatal=null,stopped=false,doneOk=false,doneMessage=null,res=null,liveText='',paintQueued=false;
  const paint=()=>{paintQueued=false;if(!ad.isConnected)return;liveBody.innerHTML=md(liveText);hist.scrollTop=hist.scrollHeight;};
  const queuePaint=()=>{if(paintQueued)return;paintQueued=true;requestAnimationFrame(paint);};
  try{
-  res=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text:t})});
+  res=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,text:t}),signal:controller.signal});
   if(!res.body)throw new Error('响应正文不可读取');
   const reader=res.body.getReader();const dec=new TextDecoder();let buf='';
   while(true){
@@ -93,10 +103,15 @@ async function send(id,text){
    }
    if(doneOk||fatal)break;
   }
- }catch(e){fatal='连接中断: '+e;}
+ }catch(e){if(e.name=='AbortError')stopped=true;else fatal='连接中断: '+e;}
  paint();
+ ACTIVE_SENDS.delete(id);setSendButtonState(id,false);card?.classList.remove('busy');card?.removeAttribute('aria-busy');ad.classList.remove('live');
+ if(stopped){
+  ad.classList.add('stopped');liveText+=(liveText?'\n\n':'')+'[已停止生成]';paint();
+  if(!ACTIVE_SENDS.size)DEFERRED_REFRESH=false;
+  return;
+ }
  if(!doneOk&&!fatal)fatal='服务端无有效响应(HTTP '+(res?res.status:'?')+'),详见 logs/ 下日志';
- ACTIVE_SENDS.delete(id);card?.classList.remove('busy');card?.removeAttribute('aria-busy');ad.classList.remove('live');
  const i=S.findIndex(x=>x.id==id);
  if(doneOk&&doneMessage&&i>=0){
   S[i].messages=[...(S[i].messages||[]),{role:'user',content:t},doneMessage];

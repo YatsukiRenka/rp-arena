@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 let S=[],CFG=null,PROFS=null,DEFERRED_REFRESH=false,ADD_CARD_PENDING=false;
-const ACTIVE_SENDS=new Set();
+const ACTIVE_SENDS=new Map();
 
 async function refresh(){
  const [freshS,freshCFG,freshPROFS]=await Promise.all([
