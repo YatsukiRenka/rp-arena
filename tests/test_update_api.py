@@ -67,6 +67,23 @@ class UpdateApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertFalse(response.get_json()['ok'])
 
+    def test_version_tuple_supports_semver_prereleases(self):
+        self.assertLess(rp_arena._version_tuple('2.1.0-beta.1'), rp_arena._version_tuple('2.1.0-beta.2'))
+        self.assertLess(rp_arena._version_tuple('2.1.0-beta.2'), rp_arena._version_tuple('2.1.0'))
+        self.assertEqual(rp_arena._version_tuple('2.1.0+build.3'), rp_arena._version_tuple('2.1.0'))
+        with self.assertRaises(ValueError):
+            rp_arena._version_tuple('2.1.0-beta.01')
+
+    @mock.patch.object(rp_arena.requests, 'get')
+    def test_latest_release_accepts_prerelease_current_version(self, get):
+        response = mock.Mock()
+        response.json.return_value = {'tag_name': 'v2.0.0', 'assets': []}
+        get.return_value = response
+        with mock.patch.object(rp_arena, 'APP_VERSION', '2.1.0-beta.1'):
+            info = rp_arena.latest_release()
+        self.assertTrue(info['ahead'])
+        self.assertFalse(info['available'])
+
     @mock.patch.object(rp_arena.threading, 'Thread')
     @mock.patch.object(rp_arena, 'spawn_updater')
     @mock.patch.object(rp_arena, 'download_update')
