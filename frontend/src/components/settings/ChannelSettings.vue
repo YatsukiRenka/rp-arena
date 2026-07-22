@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import {computed, reactive} from 'vue'
+import {computed, reactive, ref, watch} from 'vue'
 
 import {getJson, postJson} from '@/api/client'
 import {confirmAction, notify} from '@/composables/appFeedback'
@@ -9,23 +9,43 @@ import type {ArenaConfig, Channel, ChannelType} from '@/types'
 import AppSelect, {type SelectValue} from '../AppSelect.vue'
 
 const config = computed(() => arena.state.config as ArenaConfig)
-const open = reactive(new Set<string>())
 const addModels = reactive<Record<string, string>>({})
 const statuses = reactive<Record<string, {text: string; kind: 'idle' | 'ok' | 'error'}>>({})
+const selectedId = ref<string | null>(null)
 
-function toggle(channel: Channel): void {
-  open.has(channel.id) ? open.delete(channel.id) : open.add(channel.id)
+const selectedChannel = computed(() =>
+  config.value.channels.find((channel) => channel.id === selectedId.value) ?? config.value.channels[0],
+)
+const selectedIndex = computed(() => selectedChannel.value ? config.value.channels.indexOf(selectedChannel.value) : -1)
+
+watch(
+  () => config.value.channels.map((channel) => channel.id),
+  (channelIds) => {
+    if (!selectedId.value || !channelIds.includes(selectedId.value)) selectedId.value = channelIds[0] ?? null
+  },
+  {immediate: true},
+)
+
+function selectChannel(channel: Channel): void {
+  selectedId.value = channel.id
 }
 
 function addChannel(): void {
-  const id = `ch${config.value.channels.length + 1}`
+  const channelIds = new Set(config.value.channels.map((channel) => channel.id))
+  let number = config.value.channels.length + 1
+  while (channelIds.has(`ch${number}`)) number++
+  const id = `ch${number}`
   config.value.channels.push({id, name: '', type: 'openai', base_url: '', api_key: '', models: []})
-  open.add(id)
+  selectedId.value = id
 }
 
 async function removeChannel(index: number): Promise<void> {
   const channel = config.value.channels[index]
-  if (channel && await confirmAction(`删除渠道「${channel.id}」？`, {title: '删除渠道', confirmLabel: '删除', tone: 'danger'})) config.value.channels.splice(index, 1)
+  if (!channel || !await confirmAction(`删除渠道「${channel.id}」？`, {title: '删除渠道', confirmLabel: '删除', tone: 'danger'})) return
+
+  const removedId = channel.id
+  config.value.channels.splice(index, 1)
+  if (selectedId.value === removedId) selectedId.value = config.value.channels[index]?.id ?? config.value.channels[index - 1]?.id ?? null
 }
 
 function renameChannel(index: number, raw: string): void {
@@ -41,7 +61,7 @@ function renameChannel(index: number, raw: string): void {
   let changed = 0
   for (const session of config.value.sessions) if (session.channel === old) { session.channel = next; changed++ }
   for (const session of arena.state.sessions) if (session.channel === old) session.channel = next
-  if (open.delete(old)) open.add(next)
+  if (selectedId.value === old) selectedId.value = next
   if (changed) notify(`${changed} 张卡片已跟随改为渠道「${next}」（点「保存配置」生效）`, 'success')
 }
 
@@ -97,37 +117,97 @@ function setChannelType(channel: Channel, value: SelectValue): void {
 </script>
 
 <template>
-  <div>
+  <div class="channel-settings">
     <p class="hint">type: openai=OpenAI兼容 · anthropic=Claude原生 · gemini=Gemini原生。模型列表供卡片下拉选择；「测试」会发一条 ping 验证可用性。</p>
-    <div v-for="(channel, index) in config.channels" :key="channel.id" class="chbox">
-      <div class="frow collapsible-head" @click.self="toggle(channel)">
-        <button class="collapse-label" type="button" :aria-expanded="open.has(channel.id)" @click="toggle(channel)">{{ open.has(channel.id) ? '▾' : '▸' }} {{ channel.id }}</button>
-        <span class="hint">{{ channel.name || '' }} · {{ channel.type || 'openai' }} · {{ channel.models?.length || 0 }} 个模型</span>
-        <span class="head-spacer" />
-        <button class="warn fx" @click="removeChannel(index)">删除渠道</button>
-      </div>
-      <template v-if="open.has(channel.id)">
-        <div class="frow">
-          <span class="lab">id</span><input class="compact-input" :value="channel.id" @change="renameChannel(index, ($event.target as HTMLInputElement).value)">
-          <span class="lab">名称</span><input v-model="channel.name" class="compact-input">
-          <span class="lab">type</span><AppSelect class="fx" :model-value="channel.type" :options="(['openai', 'anthropic', 'gemini'] as ChannelType[]).map(type => ({value: type, label: type}))" aria-label="渠道类型" @update:model-value="setChannelType(channel, $event)" />
-          <label v-if="channel.type === 'anthropic'" class="fx"><input type="checkbox" :checked="channel.cc_disguise !== false" @change="channel.cc_disguise = ($event.target as HTMLInputElement).checked"> 伪装 Claude Code</label>
+    <div class="channel-workspace">
+      <aside class="channel-sidebar" aria-label="渠道列表">
+        <div class="channel-sidebar__head">
+          <span class="channel-sidebar__title">渠道列表</span>
+          <span class="hint">{{ config.channels.length }} 个</span>
         </div>
-        <div class="frow"><span class="lab base-label">base_url</span><input v-model="channel.base_url"></div>
-        <div class="frow"><span class="lab base-label">api_key</span><input v-model="channel.api_key" type="password"></div>
-        <div class="lab">模型列表</div>
-        <div class="mlist">
-          <div v-if="!channel.models?.length" class="mitem hint">（空）</div>
-          <div v-for="(model, modelIndex) in channel.models" :key="`${model}-${modelIndex}`" class="mitem">
-            <span>{{ model }}</span><span class="st" :class="statusFor(channel, model)?.kind">{{ statusFor(channel, model)?.text }}</span>
-            <label v-if="channel.type === 'anthropic' && model.includes('[1m]')" class="fx hint" title="模型名自带 [1m]，恒开"><input type="checkbox" checked disabled> 1m</label>
-            <label v-else-if="channel.type === 'anthropic'" class="fx" title="为该模型附带 1M 上下文 beta 头"><input type="checkbox" :checked="channel.ctx1m?.[model]" @change="toggleContext(channel, model, ($event.target as HTMLInputElement).checked)"> 1m</label>
-            <button class="sec fx" @click="testModel(channel, model)">测试</button><button class="warn fx" @click="channel.models.splice(modelIndex, 1)">删</button>
+        <div class="channel-list" aria-label="选择要配置的渠道">
+          <button v-for="channel in config.channels" :key="channel.id" type="button" class="channel-list__item" :class="{'is-selected': selectedChannel?.id === channel.id}" :aria-pressed="selectedChannel?.id === channel.id" @click="selectChannel(channel)">
+            <span class="channel-list__marker" aria-hidden="true" />
+            <span class="channel-list__copy">
+              <strong>{{ channel.name || channel.id }}</strong>
+              <span>{{ channel.id }} · {{ channel.type || 'openai' }}</span>
+            </span>
+            <span class="channel-list__count">{{ channel.models?.length || 0 }}</span>
+          </button>
+          <p v-if="!config.channels.length" class="channel-list__empty hint">尚未添加渠道</p>
+        </div>
+        <div class="channel-sidebar__footer">
+          <button class="sec" type="button" @click="addChannel">+ 添加渠道</button>
+        </div>
+      </aside>
+
+      <section class="channel-detail" aria-label="渠道设置">
+        <template v-if="selectedChannel">
+          <header class="channel-detail__head">
+            <div>
+              <p class="channel-detail__eyebrow">渠道设置</p>
+              <h2>{{ selectedChannel.name || selectedChannel.id }}</h2>
+              <p class="hint">{{ selectedChannel.id }} · {{ selectedChannel.type || 'openai' }} · {{ selectedChannel.models?.length || 0 }} 个模型</p>
+            </div>
+            <button class="warn" type="button" @click="removeChannel(selectedIndex)">删除渠道</button>
+          </header>
+
+          <div class="channel-detail__body">
+            <section class="channel-section" aria-labelledby="channel-basic-heading">
+              <div class="channel-section__head">
+                <div>
+                  <h3 id="channel-basic-heading">基本信息</h3>
+                  <p class="hint">用于在卡片和配置中识别该渠道。</p>
+                </div>
+              </div>
+              <div class="channel-field-grid">
+                <label class="channel-field"><span class="lab">渠道 ID</span><input :value="selectedChannel.id" @change="renameChannel(selectedIndex, ($event.target as HTMLInputElement).value)"></label>
+                <label class="channel-field"><span class="lab">名称</span><input v-model="selectedChannel.name"></label>
+                <div class="channel-field"><span class="lab">类型</span><AppSelect :model-value="selectedChannel.type" :options="(['openai', 'anthropic', 'gemini'] as ChannelType[]).map(type => ({value: type, label: type}))" aria-label="渠道类型" @update:model-value="setChannelType(selectedChannel, $event)" /></div>
+              </div>
+            </section>
+
+            <section class="channel-section" aria-labelledby="channel-connection-heading">
+              <div class="channel-section__head">
+                <div>
+                  <h3 id="channel-connection-heading">连接</h3>
+                  <p class="hint">密钥保存在本地配置中；保存配置后生效。</p>
+                </div>
+              </div>
+              <div class="channel-field-grid">
+                <label class="channel-field channel-field--wide"><span class="lab">base_url</span><input v-model="selectedChannel.base_url" placeholder="https://…"></label>
+                <label class="channel-field channel-field--wide"><span class="lab">api_key</span><input v-model="selectedChannel.api_key" type="password"></label>
+                <label v-if="selectedChannel.type === 'anthropic'" class="channel-checkbox"><input type="checkbox" :checked="selectedChannel.cc_disguise !== false" @change="selectedChannel.cc_disguise = ($event.target as HTMLInputElement).checked"> 伪装 Claude Code</label>
+              </div>
+            </section>
+
+            <section class="channel-section" aria-labelledby="channel-model-heading">
+              <div class="channel-section__head">
+                <div>
+                  <h3 id="channel-model-heading">模型</h3>
+                  <p class="hint">可供会话卡片选择；可先保存配置，再从上游同步。</p>
+                </div>
+                <button class="sec" type="button" @click="fetchModels(selectedChannel)">从上游获取</button>
+              </div>
+              <div class="mlist channel-model-list">
+                <div v-if="!selectedChannel.models?.length" class="mitem hint">（空）</div>
+                <div v-for="(model, modelIndex) in selectedChannel.models" :key="`${model}-${modelIndex}`" class="mitem">
+                  <span>{{ model }}</span><span class="st" :class="statusFor(selectedChannel, model)?.kind">{{ statusFor(selectedChannel, model)?.text }}</span>
+                  <label v-if="selectedChannel.type === 'anthropic' && model.includes('[1m]')" class="fx hint" title="模型名自带 [1m]，恒开"><input type="checkbox" checked disabled> 1m</label>
+                  <label v-else-if="selectedChannel.type === 'anthropic'" class="fx" title="为该模型附带 1M 上下文 beta 头"><input type="checkbox" :checked="selectedChannel.ctx1m?.[model]" @change="toggleContext(selectedChannel, model, ($event.target as HTMLInputElement).checked)"> 1m</label>
+                  <button class="sec fx" type="button" @click="testModel(selectedChannel, model)">测试</button><button class="warn fx" type="button" @click="selectedChannel.models.splice(modelIndex, 1)">删</button>
+                </div>
+              </div>
+              <div class="channel-model-add"><input v-model="addModels[selectedChannel.id]" placeholder="模型名，手动添加" @keydown.enter.prevent="addModel(selectedChannel)"><button class="sec" type="button" @click="addModel(selectedChannel)">添加</button></div>
+            </section>
           </div>
+        </template>
+        <div v-else class="channel-empty">
+          <h2>还没有渠道</h2>
+          <p class="hint">先添加一个渠道，再填写连接信息和模型列表。</p>
+          <button type="button" @click="addChannel">+ 添加渠道</button>
         </div>
-        <div class="frow"><input v-model="addModels[channel.id]" placeholder="模型名，手动添加" @keydown.enter.prevent="addModel(channel)"><button class="sec fx" @click="addModel(channel)">添加</button><button class="sec fx" @click="fetchModels(channel)">从上游获取</button></div>
-      </template>
+      </section>
     </div>
-    <button class="sec" @click="addChannel">+ 添加渠道</button>
   </div>
 </template>

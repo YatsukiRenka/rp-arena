@@ -58,7 +58,7 @@ onMounted(() => nextTick(() => dialog.value?.querySelector<HTMLElement>('.tab.on
 
 <template>
   <div id="settings" ref="dialog" class="overlay is-open" role="dialog" aria-modal="true" aria-label="RP Arena 设置" @keydown="keydown">
-    <div class="panel">
+    <div class="panel" data-dialog-scope="settings">
       <div class="tabs" role="tablist" aria-label="设置分类">
         <button v-for="tab in tabs" :id="`tab_${tab.id}`" :key="tab.id" type="button" class="tab" :class="{on: selected === tab.id}" role="tab" :aria-selected="selected === tab.id" :aria-controls="`t_${tab.id}`" :tabindex="selected === tab.id ? 0 : -1" @click="select(tab.id)">{{ tab.label }}</button>
         <span class="tabs-spacer" /><button @click="save">保存配置</button><button class="sec" @click="emit('close')">关闭</button>

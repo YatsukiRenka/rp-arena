@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import {computed, nextTick, ref, watch} from 'vue'
 
-import {appFeedback, cancelDialog, dismissNotice, resolveDialog} from '@/composables/appFeedback'
+import {appFeedback, cancelDialog, dismissNotice, resolveDialog, useOverlayPlacement} from '@/composables/appFeedback'
 
 const panel = ref<HTMLElement | null>(null)
 const promptField = ref<HTMLInputElement | null>(null)
@@ -10,6 +10,7 @@ const inputValue = ref('')
 let returnFocus: HTMLElement | null = null
 
 const active = computed(() => appFeedback.active)
+const {isScoped, overlayStyle} = useOverlayPlacement(() => active.value?.parent)
 
 watch(active, (dialog, previous) => {
   if (dialog) {
@@ -56,8 +57,8 @@ function keydown(event: KeyboardEvent): void {
         <span>{{ notice.message }}</span><button type="button" class="sec" aria-label="关闭提示" @click="dismissNotice(notice.id)">×</button>
       </div>
     </div>
-    <div v-if="active" class="feedback-overlay" @mousedown.self="cancelDialog">
-      <section ref="panel" class="feedback-dialog" :class="{'is-danger': active.tone === 'danger'}" :role="active.kind === 'confirm' ? 'alertdialog' : 'dialog'" aria-modal="true" :aria-labelledby="`feedback-title-${active.id}`" :aria-describedby="`feedback-message-${active.id}`" @keydown="keydown">
+    <div v-if="active" class="feedback-overlay" :class="{'is-scoped': isScoped}" :style="overlayStyle" @mousedown.self="cancelDialog">
+      <section ref="panel" class="feedback-dialog" :class="{'is-danger': active.tone === 'danger'}" :role="active.kind === 'confirm' ? 'alertdialog' : 'dialog'" :aria-modal="isScoped ? undefined : 'true'" :aria-labelledby="`feedback-title-${active.id}`" :aria-describedby="`feedback-message-${active.id}`" @keydown="keydown">
         <p class="feedback-dialog__eyebrow">{{ active.kind === 'prompt' ? '输入内容' : '请确认操作' }}</p>
         <h2 :id="`feedback-title-${active.id}`">{{ active.title || (active.kind === 'prompt' ? '请输入方案名称' : '确认继续') }}</h2>
         <p :id="`feedback-message-${active.id}`" class="feedback-dialog__message">{{ active.message }}</p>

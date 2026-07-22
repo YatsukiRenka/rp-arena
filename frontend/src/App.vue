@@ -14,6 +14,7 @@ import SettingsDialog from './components/SettingsDialog.vue'
 
 const settingsOpen = ref(false)
 const filePath = ref('')
+const fileScopeParent = ref<HTMLElement | null>(null)
 const theme = ref<'light' | 'dark'>((localStorage.getItem('rpa_theme') as 'light' | 'dark') || 'light')
 let settingsReturnFocus: HTMLElement | null = null
 let fileReturnFocus: HTMLElement | null = null
@@ -40,17 +41,24 @@ function closeSettings(): void {
   void nextTick(() => { if (target?.isConnected) target.focus() })
 }
 
+function dialogScopeFromActiveElement(): HTMLElement | null {
+  const activeElement = document.activeElement
+  return activeElement instanceof HTMLElement ? activeElement.closest<HTMLElement>('[data-dialog-scope]') : null
+}
+
 function openFile(path: string): void {
   if (!path) {
     notify('先填文件路径', 'error')
     return
   }
   fileReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  fileScopeParent.value = dialogScopeFromActiveElement()
   filePath.value = path
 }
 
 function closeFile(): void {
   filePath.value = ''
+  fileScopeParent.value = null
   const target = fileReturnFocus
   fileReturnFocus = null
   void nextTick(() => { if (target?.isConnected) target.focus() })
@@ -79,24 +87,26 @@ onMounted(() => void arena.refresh().catch(() => undefined))
 </script>
 
 <template>
-  <IconSprite />
-  <AppFeedback />
-  <AppHeader
-    :profiles="arena.state.profiles?.list || []"
-    :current-profile="arena.state.profiles?.current || ''"
-    :session-count="arena.sessionCount.value"
-    :theme="theme"
-    @profile="switchProfile"
-    @undo-all="undoAll"
-    @reset-all="resetAll"
-    @export="arena.exportSessions"
-    @settings="openSettings"
-    @theme="theme = theme === 'light' ? 'dark' : 'light'"
-  />
-  <div v-if="arena.state.loading && !arena.state.config" class="boot-state"><b>正在加载 RP Arena…</b></div>
-  <div v-else-if="arena.state.loadError && !arena.state.config" class="boot-state error-state"><b>无法连接后端</b><span>{{ arena.state.loadError }}</span><button @click="arena.refresh">重试</button></div>
-  <SessionGrid v-else />
-  <BroadcastDock @send="broadcast" />
-  <SettingsDialog v-if="settingsOpen && arena.state.config" @close="closeSettings" @edit-file="openFile" />
-  <FileEditorDialog v-if="filePath" :key="filePath" :path="filePath" @close="closeFile" />
+  <div id="app-shell" data-dialog-scope="application">
+    <IconSprite />
+    <AppFeedback />
+    <AppHeader
+      :profiles="arena.state.profiles?.list || []"
+      :current-profile="arena.state.profiles?.current || ''"
+      :session-count="arena.sessionCount.value"
+      :theme="theme"
+      @profile="switchProfile"
+      @undo-all="undoAll"
+      @reset-all="resetAll"
+      @export="arena.exportSessions"
+      @settings="openSettings"
+      @theme="theme = theme === 'light' ? 'dark' : 'light'"
+    />
+    <div v-if="arena.state.loading && !arena.state.config" class="boot-state"><b>正在加载 RP Arena…</b></div>
+    <div v-else-if="arena.state.loadError && !arena.state.config" class="boot-state error-state"><b>无法连接后端</b><span>{{ arena.state.loadError }}</span><button @click="arena.refresh">重试</button></div>
+    <SessionGrid v-else />
+    <BroadcastDock @send="broadcast" />
+    <SettingsDialog v-if="settingsOpen && arena.state.config" @close="closeSettings" @edit-file="openFile" />
+    <FileEditorDialog v-if="filePath" :key="filePath" :path="filePath" :scope-parent="fileScopeParent" @close="closeFile" />
+  </div>
 </template>
