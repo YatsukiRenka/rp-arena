@@ -10,7 +10,7 @@ A local web arena for benchmarking roleplay prompts across multiple LLMs side by
 
 调角色扮演提示词(角色卡/世界书/框架提示词)时,你需要知道:
 
-- 同一套提示词在 Claude / GPT / Gemini / 国产模型上表现差多少?
+- 同一套提示词在 Claude / GPT / Gemini / GLM / Deepseek / 其他开源模型上表现差多少?
 - 改动一段提示词(比如删掉某条协议、换一种人设写法)前后效果差多少?
 - 多轮对话之后,模型会不会越说越多、人设会不会崩?
 
