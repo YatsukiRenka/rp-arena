@@ -155,6 +155,8 @@ export interface UpdateResponse extends ApiResult {
   can_apply?: boolean
   latest_version?: string
   current_version?: string
+  channel?: 'stable' | 'beta'
+  prerelease?: boolean
   asset_size?: number
   notes?: string
   release_url?: string
