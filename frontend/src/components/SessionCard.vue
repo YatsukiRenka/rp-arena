@@ -8,6 +8,8 @@ import AppIcon from './AppIcon.vue'
 import AppSelect, {type SelectValue} from './AppSelect.vue'
 import MessageBubble from './MessageBubble.vue'
 
+type CardAction = 'reset' | 'remove'
+
 const props = defineProps<{
   session: Session
   index: number
@@ -32,6 +34,11 @@ const draft = ref('')
 const composer = ref<HTMLTextAreaElement | null>(null)
 const history = ref<HTMLElement | null>(null)
 const paramsOpen = ref(false)
+const paramsPanel = ref<HTMLElement | null>(null)
+const paramsTrigger = ref<HTMLButtonElement | null>(null)
+const cardConfirmAction = ref<CardAction | null>(null)
+const cardConfirmPanel = ref<HTMLElement | null>(null)
+const cardActionTrigger = ref<HTMLElement | null>(null)
 const paramsDraft = reactive<{
   temperature: string
   maxTokens: string
@@ -56,6 +63,9 @@ const title = computed(() => {
   const channel = props.config.channels.find(item => item.id === props.session.channel)
   return [channel?.name || channel?.id, props.session.model].filter(Boolean).join(' · ') || '未配置模型'
 })
+const cardConfirmCopy = computed(() => cardConfirmAction.value === 'remove'
+  ? {eyebrow: '删除会话', title: '删除会话卡片', message: `确认删除卡片 #${props.session.id}？对话历史文件会保留在 state/ 下。`, confirmLabel: '删除'}
+  : {eyebrow: '清空对话', title: '清空会话', message: `清空 #${props.session.id} 的对话历史？`, confirmLabel: '清空'})
 
 function selected(value: SelectValue, key: 'channel' | 'model' | 'prompt'): void {
   emit('setField', props.index, key, String(value))
@@ -92,7 +102,7 @@ function keydown(event: KeyboardEvent): void {
 
 function openParams(): void {
   if (paramsOpen.value) {
-    paramsOpen.value = false
+    closeParams()
     return
   }
   const params = props.config.sessions.find(item => item.id === props.session.id)?.params || {}
@@ -102,6 +112,66 @@ function openParams(): void {
   paramsDraft.thinkingMode = params.thinking_mode || ''
   paramsDraft.thinkingBudget = String(params.thinking_budget || 4096)
   paramsOpen.value = true
+  void nextTick(() => paramsPanel.value?.querySelector<HTMLElement>('[data-param-initial]')?.focus())
+}
+
+function closeParams(): void {
+  if (!paramsOpen.value) return
+  paramsOpen.value = false
+  void nextTick(() => paramsTrigger.value?.focus())
+}
+
+function trapTab(event: KeyboardEvent, panel: HTMLElement | null): void {
+  if (event.key !== 'Tab' || !panel) return
+  const items = [...panel.querySelectorAll<HTMLElement>('button,input,[tabindex]:not([tabindex="-1"])')]
+    .filter(element => !element.hasAttribute('disabled') && !element.hidden && element.offsetParent !== null)
+  if (!items.length) return
+  if (event.shiftKey && document.activeElement === items[0]) { event.preventDefault(); items.at(-1)?.focus() }
+  else if (!event.shiftKey && document.activeElement === items.at(-1)) { event.preventDefault(); items[0].focus() }
+}
+
+function paramsKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeParams()
+    return
+  }
+  trapTab(event, paramsPanel.value)
+}
+
+function openCardConfirm(action: CardAction, event: MouseEvent): void {
+  cardActionTrigger.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  cardConfirmAction.value = action
+  void nextTick(() => cardConfirmPanel.value?.querySelector<HTMLElement>('[data-card-confirm]')?.focus())
+}
+
+function restoreCardActionFocus(): void {
+  const target = cardActionTrigger.value
+  void nextTick(() => { if (target?.isConnected) target.focus() })
+}
+
+function closeCardConfirm(): void {
+  if (!cardConfirmAction.value) return
+  cardConfirmAction.value = null
+  restoreCardActionFocus()
+}
+
+function confirmCardAction(): void {
+  const action = cardConfirmAction.value
+  if (!action) return
+  cardConfirmAction.value = null
+  restoreCardActionFocus()
+  if (action === 'reset') emit('reset', props.session.id)
+  else emit('remove', props.session.id)
+}
+
+function cardConfirmKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeCardConfirm()
+    return
+  }
+  trapTab(event, cardConfirmPanel.value)
 }
 
 function saveParams(): void {
@@ -111,7 +181,7 @@ function saveParams(): void {
   if (paramsDraft.thinkingMode) params.thinking_mode = paramsDraft.thinkingMode
   if (paramsDraft.thinkingMode === 'custom') params.thinking_budget = Number.parseInt(paramsDraft.thinkingBudget, 10) || 4096
   emit('saveParams', props.session.id, params)
-  paramsOpen.value = false
+  closeParams()
 }
 
 function scrollBottom(): void {
@@ -125,14 +195,14 @@ onMounted(scrollBottom)
 </script>
 
 <template>
-  <article class="card" :class="{busy: sending, 'compact-card': height < 360}" :style="{height: `${height}px`}" :id="`c_${session.id}`" :aria-label="`会话 #${session.id}`" :aria-busy="sending">
+  <article class="card" data-dialog-scope="card" :class="{busy: sending, 'compact-card': height < 360}" :style="{height: `${height}px`}" :id="`c_${session.id}`" :aria-label="`会话 #${session.id}`" :aria-busy="sending">
     <div class="chead">
       <div class="card-identity"><span class="cid">#{{ session.id }}</span><span class="card-title" :title="title">{{ title }}</span></div>
       <div class="card-actions" :aria-label="`会话 #${session.id} 工具`">
         <button class="sec" title="撤销一轮" :disabled="sending" :aria-label="`撤销会话 #${session.id} 最近一轮`" @click="emit('undo', session.id)"><AppIcon name="undo" /></button>
-        <button class="sec" title="清空历史" :disabled="sending" :aria-label="`清空会话 #${session.id} 历史`" @click="emit('reset', session.id)"><AppIcon name="reset" /></button>
-        <button class="sec" title="生成参数" :disabled="sending" :aria-label="`设置会话 #${session.id} 参数`" @click="openParams"><AppIcon name="sliders" /></button>
-        <button class="warn" title="删除会话" :disabled="sending" :aria-label="`删除会话 #${session.id}`" @click="emit('remove', session.id)"><AppIcon name="trash" /></button>
+        <button class="sec" title="清空历史" :disabled="sending" :aria-label="`清空会话 #${session.id} 历史`" @click="openCardConfirm('reset', $event)"><AppIcon name="reset" /></button>
+        <button ref="paramsTrigger" class="sec" title="生成参数" :disabled="sending" :aria-label="`设置会话 #${session.id} 参数`" @click="openParams"><AppIcon name="sliders" /></button>
+        <button class="warn" title="删除会话" :disabled="sending" :aria-label="`删除会话 #${session.id}`" @click="openCardConfirm('remove', $event)"><AppIcon name="trash" /></button>
       </div>
       <div class="card-selectors">
         <AppSelect title="渠道" :disabled="sending" :aria-label="`会话 #${session.id} 渠道`" :model-value="session.channel" :options="channelOptions" @update:model-value="selected($event, 'channel')" />
@@ -154,14 +224,24 @@ onMounted(scrollBottom)
       <button :id="`send_${session.id}`" class="send-button" :title="sending ? '停止生成' : '发送（⌘↵）'" :aria-label="sending ? `停止会话 #${session.id} 生成` : `发送到会话 #${session.id}`" @click="submit"><AppIcon :name="sending ? 'stop' : 'send'" /></button>
     </div>
 
-    <div v-if="paramsOpen" class="pop">
-      <h4>参数 <span class="hint">#{{ session.id }}</span></h4>
-      <div class="mrow"><span>temperature</span><input v-model="paramsDraft.temperature" type="number" step="0.1"></div>
-      <div class="mrow"><span>max_tokens</span><input v-model="paramsDraft.maxTokens" type="number" step="100"></div>
-      <div class="mrow"><span>流式输出</span><AppSelect :model-value="paramsDraft.stream" :options="[{value: true, label: '开启（默认）'}, {value: false, label: '关闭'}]" aria-label="流式输出" @update:model-value="paramsDraft.stream = $event === true" /></div>
-      <div class="mrow"><span>思维预算</span><AppSelect :model-value="paramsDraft.thinkingMode" :options="[{value: '', label: '不设置（跟随默认）'}, {value: 'off', label: '关闭思考'}, {value: 'low', label: '低（≈2k）'}, {value: 'medium', label: '中（≈8k）'}, {value: 'high', label: '高（≈16k）'}, {value: 'custom', label: '自定义 tokens'}]" aria-label="思维预算" @update:model-value="setThinkingMode" /></div>
-      <div v-if="paramsDraft.thinkingMode === 'custom'" class="mrow"><span>预算 tokens</span><input v-model="paramsDraft.thinkingBudget" type="number" step="1024"></div>
-      <div class="pop-actions"><button class="sec" @click="paramsOpen = false">取消</button><button @click="saveParams">保存</button></div>
+    <div v-if="paramsOpen" class="card-popup-layer" @mousedown.self="closeParams">
+      <section ref="paramsPanel" class="pop" role="dialog" :aria-labelledby="`params_${session.id}`" @keydown="paramsKeydown">
+        <h4 :id="`params_${session.id}`">参数 <span class="hint">#{{ session.id }}</span></h4>
+        <div class="mrow"><span>temperature</span><input v-model="paramsDraft.temperature" data-param-initial type="number" step="0.1"></div>
+        <div class="mrow"><span>max_tokens</span><input v-model="paramsDraft.maxTokens" type="number" step="100"></div>
+        <div class="mrow"><span>流式输出</span><AppSelect :model-value="paramsDraft.stream" :options="[{value: true, label: '开启（默认）'}, {value: false, label: '关闭'}]" aria-label="流式输出" @update:model-value="paramsDraft.stream = $event === true" /></div>
+        <div class="mrow"><span>思维预算</span><AppSelect :model-value="paramsDraft.thinkingMode" :options="[{value: '', label: '不设置（跟随默认）'}, {value: 'off', label: '关闭思考'}, {value: 'low', label: '低（≈2k）'}, {value: 'medium', label: '中（≈8k）'}, {value: 'high', label: '高（≈16k）'}, {value: 'custom', label: '自定义 tokens'}]" aria-label="思维预算" @update:model-value="setThinkingMode" /></div>
+        <div v-if="paramsDraft.thinkingMode === 'custom'" class="mrow"><span>预算 tokens</span><input v-model="paramsDraft.thinkingBudget" type="number" step="1024"></div>
+        <div class="pop-actions"><button type="button" class="sec" @click="closeParams">取消</button><button type="button" @click="saveParams">保存</button></div>
+      </section>
+    </div>
+    <div v-if="cardConfirmAction" class="card-popup-layer card-confirm-layer" @mousedown.self="closeCardConfirm">
+      <section ref="cardConfirmPanel" class="pop card-confirm-dialog" role="dialog" :aria-labelledby="`card-confirm-title-${session.id}`" :aria-describedby="`card-confirm-message-${session.id}`" @keydown="cardConfirmKeydown">
+        <p class="card-confirm-dialog__eyebrow">{{ cardConfirmCopy.eyebrow }}</p>
+        <h4 :id="`card-confirm-title-${session.id}`">{{ cardConfirmCopy.title }}</h4>
+        <p :id="`card-confirm-message-${session.id}`" class="card-confirm-dialog__message">{{ cardConfirmCopy.message }}</p>
+        <div class="card-confirm-dialog__actions"><button type="button" class="sec" @click="closeCardConfirm">取消</button><button type="button" class="warn" data-card-confirm @click="confirmCardAction">{{ cardConfirmCopy.confirmLabel }}</button></div>
+      </section>
     </div>
   </article>
 </template>

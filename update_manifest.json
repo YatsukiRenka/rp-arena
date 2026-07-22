@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2.1.0-beta.2",
+  "version": "2.1.0-beta.3",
   "managed_files": [
     ".gitignore",
     "CHANGELOG.md",
