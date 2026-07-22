@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2.0.0",
+  "version": "2.1.0-beta.1",
   "managed_files": [
     ".gitignore",
     "CHANGELOG.md",
@@ -11,8 +11,10 @@
     "frontend/index.html",
     "frontend/src/App.vue",
     "frontend/src/api/client.ts",
+    "frontend/src/components/AppFeedback.vue",
     "frontend/src/components/AppHeader.vue",
     "frontend/src/components/AppIcon.vue",
+    "frontend/src/components/AppSelect.vue",
     "frontend/src/components/BroadcastDock.vue",
     "frontend/src/components/FileEditorDialog.vue",
     "frontend/src/components/IconSprite.vue",
@@ -25,6 +27,7 @@
     "frontend/src/components/settings/GeneralSettings.vue",
     "frontend/src/components/settings/PromptSettings.vue",
     "frontend/src/components/settings/UsageSettings.vue",
+    "frontend/src/composables/appFeedback.ts",
     "frontend/src/env.d.ts",
     "frontend/src/lib/markdown.ts",
     "frontend/src/main.ts",

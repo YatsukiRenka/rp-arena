@@ -24,7 +24,7 @@ from flask import Flask, request, jsonify, Response, send_file, render_template
 import requests
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.0.0'
+APP_VERSION = '2.1.0-beta.1'
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, 'data')   # 全部运行期数据集中在这里,顶层只留程序与文档
 
@@ -978,10 +978,21 @@ def collect_usage(cfg, profile=None, start_date=None, end_date=None, limit=500):
 # ---------- 软件更新 ----------
 
 def _version_tuple(value):
-    match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', str(value or '').strip())
+    match = re.fullmatch(
+        r'v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?',
+        str(value or '').strip(),
+    )
     if not match:
         raise ValueError(f'无法识别版本号 {value!r}')
-    return tuple(int(part) for part in match.groups())
+    major, minor, patch, prerelease = match.groups()
+    if prerelease and any(part.isdigit() and len(part) > 1 and part.startswith('0') for part in prerelease.split('.')):
+        raise ValueError(f'无法识别版本号 {value!r}')
+    prerelease_key = tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in (prerelease.split('.') if prerelease else [])
+    )
+    # SemVer: 同一主版本的预发布版本低于正式版；build metadata 不影响优先级。
+    return int(major), int(minor), int(patch), 0 if prerelease else 1, prerelease_key
 
 def latest_release():
     """读取公开的 GitHub 最新正式 Release,不发送本地配置或使用数据。"""

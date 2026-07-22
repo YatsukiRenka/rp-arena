@@ -1,7 +1,7 @@
 name: Release
 
-# 推送 vX.Y.Z 标签后自动:测试 → 版本/清单校验 → git archive 打包 →
-# 归档核对 → 从 CHANGELOG 提取版本段生成说明 → 创建 Release 并上传资产。
+# 推送 vX.Y.Z 或 vX.Y.Z-beta.N 标签后自动:测试 → 版本/清单校验 → git archive 打包 →
+# 归档核对 → 从 CHANGELOG 提取版本段生成说明 → 创建对应的正式版或预发布 Release 并上传资产。
 on:
   push:
     tags: ['v*.*.*']
@@ -57,5 +57,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          release_args=()
+          if [[ "$VERSION" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" "rp-arena-v$VERSION.zip" \
-            --title "v$VERSION" --notes-file release_notes.md
+            --title "v$VERSION" --notes-file release_notes.md "${release_args[@]}"

@@ -1,6 +1,6 @@
 # RP Arena 开发文档
 
-面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.0.0。
+面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0-beta.1。
 
 ## 总体结构
 
@@ -32,7 +32,7 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | list_models | 逐候选路由尝试:先协议原生,失败退 OpenAI 风格 `/v1/models`(Bearer);校验状态码、非 JSON 透出原文、写日志 |
 | 配置方案 | `profile` 字段=当前方案名;`snapshot()` 落快照;`s_path` 按 `state/<方案>/` 取会话文件;`migrate_flat_state` 启动时迁移旧平铺文件;/api/profiles 支持 save/new/load/del/rename(rename 连 state 目录一起迁) |
 | 用量账本 | 每次成功回复向 `usage/events.jsonl` 追加不含正文的事件(时间/方案/会话/渠道/模型/提示词/usage/耗时/估算);usage 三协议统一口径:`in` = 非缓存输入+缓存创建+缓存命中(openai/gemini 遇中转附带 anthropic 式 cache_creation 时并入总输入)。`/api/usage` 返回 summary(请求数、输入、输出、缓存创建/命中、命中率=`cache_read/cache_known_input`,即只按返回缓存字段的请求计)与 `events` 逐条请求日志(新→旧,默认上限 500,`events_truncated` 报截断数);`POST /api/usage/reset` 清空账本并写 `usage/.reset.json` 标记,reconcile 补写只接受晚于重置时刻的记录;首次启动把旧 state 元数据幂等迁移,旧记录日期以 state 文件 mtime 近似;撤回/清除前先补写异常中断记录;方案重命名原子改写账本归属 |
-| 软件更新 | `/api/update/check` 仅在用户点击后读取 GitHub 最新正式 Release;`/api/update/apply` 要求同源自定义标头,重新读取 Release、下载 ZIP、核对大小与 SHA256 后启动独立更新器并退出服务 |
+| 软件更新 | `/api/update/check` 仅在用户点击后读取 GitHub 最新正式 Release;版本比较遵循 SemVer，Beta 预发布版不会因后缀解析失败，且不会把稳定版用户带入 Beta；`/api/update/apply` 要求同源自定义标头,重新读取 Release、下载 ZIP、核对大小与 SHA256 后启动独立更新器并退出服务 |
 | /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
 | 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
 
@@ -89,10 +89,10 @@ tsconfig*.json             # 浏览器源码与 Vite 配置类型检查
 
 ## 发布流程(GitHub Actions 自动发布)
 
-1. 更新 `APP_VERSION`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。
-2. 本地自查:`npm ci` + `npm run build` + `git diff --exit-code -- static/dist` + `python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z`。
-3. 中文 commit → `git tag -a vX.Y.Z` → `git push origin main vX.Y.Z`。
-4. 推送标签后 `.github/workflows/release.yml` 自动执行:安装 Node/Python 依赖 → TypeScript 检查与 Vite 生产构建（核对提交的 dist 可复现）→ Python 测试 → 校验 `APP_VERSION`/受管清单与标签一致 → `git archive` 打 zip(`.gitattributes` 用 export-ignore 把 `.github` 与自身排除出归档,保证归档与受管清单一致且天然无密钥)→ `--check-archive` 核对 → `.github/release_notes.py` 从 CHANGELOG 提取该版本段生成说明(自动附「推荐使用页面内置自动更新」提示与 CHANGELOG 链接)→ 创建 Release 并上传资产。
+1. 更新 `APP_VERSION`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。正式版使用 `X.Y.Z`，预发布使用 `X.Y.Z-beta.N`。
+2. 本地自查:`npm ci` + `npm run build` + `git diff --exit-code -- static/dist` + `python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z[-beta.N]`。
+3. 中文 commit → `git tag -a vX.Y.Z[-beta.N]` → `git push origin <发布分支> vX.Y.Z[-beta.N]`。
+4. 推送标签后 `.github/workflows/release.yml` 自动执行:安装 Node/Python 依赖 → TypeScript 检查与 Vite 生产构建（核对提交的 dist 可复现）→ Python 测试 → 校验 `APP_VERSION`/受管清单与标签一致 → `git archive` 打 zip(`.gitattributes` 用 export-ignore 把 `.github` 与自身排除出归档,保证归档与受管清单一致且天然无密钥)→ `--check-archive` 核对 → `.github/release_notes.py` 从 CHANGELOG 提取该版本段生成说明并匹配正式/Beta 更新通道 → 创建 Release 并上传资产；带连字符的版本自动标记为 GitHub prerelease。
 5. 发布后确认资产已生成 `sha256:` digest(内置更新器拒绝安装无摘要的资产);Action 失败时按日志修复,删除远端标签重打。
 
 ## MCP 方向(暂不内置)
