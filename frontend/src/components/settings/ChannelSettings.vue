@@ -3,8 +3,10 @@
 import {computed, reactive} from 'vue'
 
 import {getJson, postJson} from '@/api/client'
+import {confirmAction, notify} from '@/composables/appFeedback'
 import {arena} from '@/stores/arena'
 import type {ArenaConfig, Channel, ChannelType} from '@/types'
+import AppSelect, {type SelectValue} from '../AppSelect.vue'
 
 const config = computed(() => arena.state.config as ArenaConfig)
 const open = reactive(new Set<string>())
@@ -21,9 +23,9 @@ function addChannel(): void {
   open.add(id)
 }
 
-function removeChannel(index: number): void {
+async function removeChannel(index: number): Promise<void> {
   const channel = config.value.channels[index]
-  if (confirm(`删除渠道 ${channel.id}?`)) config.value.channels.splice(index, 1)
+  if (channel && await confirmAction(`删除渠道「${channel.id}」？`, {title: '删除渠道', confirmLabel: '删除', tone: 'danger'})) config.value.channels.splice(index, 1)
 }
 
 function renameChannel(index: number, raw: string): void {
@@ -32,7 +34,7 @@ function renameChannel(index: number, raw: string): void {
   const next = raw.trim()
   if (!next || next === old) return
   if (config.value.channels.some((item, itemIndex) => itemIndex !== index && item.id === next)) {
-    alert(`渠道 id「${next}」已存在`)
+    notify(`渠道 id「${next}」已存在`, 'error')
     return
   }
   channel.id = next
@@ -40,7 +42,7 @@ function renameChannel(index: number, raw: string): void {
   for (const session of config.value.sessions) if (session.channel === old) { session.channel = next; changed++ }
   for (const session of arena.state.sessions) if (session.channel === old) session.channel = next
   if (open.delete(old)) open.add(next)
-  if (changed) alert(`${changed} 张卡片已跟随改为渠道「${next}」（点「保存配置」生效）`)
+  if (changed) notify(`${changed} 张卡片已跟随改为渠道「${next}」（点「保存配置」生效）`, 'success')
 }
 
 function addModel(channel: Channel): void {
@@ -59,9 +61,9 @@ async function fetchModels(channel: Channel): Promise<void> {
     const merged = [...new Set([...current, ...response])]
     const added = merged.length - current.length
     channel.models = merged
-    alert(`上游返回 ${response.length} 个，新增 ${added} 个，当前共 ${merged.length} 个`)
+    notify(`上游返回 ${response.length} 个，新增 ${added} 个，当前共 ${merged.length} 个`, 'success')
   } catch (error) {
-    alert(`失败: ${error}`)
+    notify(`失败: ${error}`, 'error')
   }
 }
 
@@ -88,6 +90,10 @@ function toggleContext(channel: Channel, model: string, checked: boolean): void 
 function statusFor(channel: Channel, model: string) {
   return statuses[`${channel.id}\u0000${model}`]
 }
+
+function setChannelType(channel: Channel, value: SelectValue): void {
+  channel.type = String(value) as ChannelType
+}
 </script>
 
 <template>
@@ -104,7 +110,7 @@ function statusFor(channel: Channel, model: string) {
         <div class="frow">
           <span class="lab">id</span><input class="compact-input" :value="channel.id" @change="renameChannel(index, ($event.target as HTMLInputElement).value)">
           <span class="lab">名称</span><input v-model="channel.name" class="compact-input">
-          <span class="lab">type</span><select v-model="channel.type" class="fx"><option v-for="type in (['openai', 'anthropic', 'gemini'] as ChannelType[])" :key="type" :value="type">{{ type }}</option></select>
+          <span class="lab">type</span><AppSelect class="fx" :model-value="channel.type" :options="(['openai', 'anthropic', 'gemini'] as ChannelType[]).map(type => ({value: type, label: type}))" aria-label="渠道类型" @update:model-value="setChannelType(channel, $event)" />
           <label v-if="channel.type === 'anthropic'" class="fx"><input type="checkbox" :checked="channel.cc_disguise !== false" @change="channel.cc_disguise = ($event.target as HTMLInputElement).checked"> 伪装 Claude Code</label>
         </div>
         <div class="frow"><span class="lab base-label">base_url</span><input v-model="channel.base_url"></div>

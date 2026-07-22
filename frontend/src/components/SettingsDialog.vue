@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import {nextTick, onMounted, reactive, ref} from 'vue'
 
+import {notify} from '@/composables/appFeedback'
 import {arena} from '@/stores/arena'
 import type {SettingsTab} from '@/types'
 import AboutSettings from './settings/AboutSettings.vue'
@@ -48,8 +49,8 @@ function keydown(event: KeyboardEvent): void {
 }
 
 async function save(): Promise<void> {
-  try { await arena.saveConfig(); alert('已保存'); await arena.refresh() }
-  catch (error) { alert(`保存失败: ${error}`) }
+  try { await arena.saveConfig(); await arena.refresh(); notify('配置已保存', 'success') }
+  catch (error) { notify(`保存失败: ${error}`, 'error') }
 }
 
 onMounted(() => nextTick(() => dialog.value?.querySelector<HTMLElement>('.tab.on')?.focus()))

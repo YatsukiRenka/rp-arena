@@ -3,7 +3,9 @@
 import {onMounted, ref} from 'vue'
 
 import {getJson, postJson} from '@/api/client'
+import {confirmAction, notify} from '@/composables/appFeedback'
 import type {UsageEvent, UsageResponse} from '@/types'
+import AppSelect, {type SelectValue} from '../AppSelect.vue'
 
 const formatter = new Intl.NumberFormat('zh-CN')
 const scope = ref('*')
@@ -55,13 +57,18 @@ function clearDates(): void {
 }
 
 async function reset(): Promise<void> {
-  if (!confirm('清空全部方案的所有用量统计记录?\n此操作不可恢复，不影响对话历史与配置。')) return
+  if (!await confirmAction('清空全部方案的所有用量统计记录？此操作不可恢复，不影响对话历史与配置。', {title: '清空用量统计', confirmLabel: '清空记录', tone: 'danger'})) return
   try {
     await postJson('/api/usage/reset', {})
     await load()
   } catch (caught) {
-    alert(`清空失败: ${caught}`)
+    notify(`清空失败: ${caught}`, 'error')
   }
+}
+
+function setScope(value: SelectValue): void {
+  scope.value = String(value)
+  void load()
 }
 
 function rangeLabel(): string {
@@ -77,7 +84,7 @@ onMounted(load)
 
 <template>
   <div>
-    <div class="frow usagefilters"><label>统计方案<select v-model="scope" @change="load"><option value="*">全部方案</option><option v-for="name in data?.profiles || []" :key="name" :value="name">{{ name }}</option></select></label><label>开始日期<input v-model="start" type="date"></label><label>结束日期<input v-model="end" type="date"></label><button :disabled="loading" @click="load">查询</button><button class="sec" @click="clearDates">全部日期</button><button class="warn" @click="reset">清空记录</button></div>
+    <div class="frow usagefilters"><label>统计方案<AppSelect :model-value="scope" :options="[{value: '*', label: '全部方案'}, ...(data?.profiles || []).map(name => ({value: name, label: name}))]" aria-label="统计方案" @update:model-value="setScope" /></label><label>开始日期<input v-model="start" type="date"></label><label>结束日期<input v-model="end" type="date"></label><button :disabled="loading" @click="load">查询</button><button class="sec" @click="clearDates">全部日期</button><button class="warn" @click="reset">清空记录</button></div>
     <div class="frow"><b>用量汇总</b><span class="hint">{{ loading ? '统计中…' : rangeLabel() }}</span></div>
     <p v-if="error" class="a err">统计加载失败: {{ error }}</p>
     <div class="statgrid">

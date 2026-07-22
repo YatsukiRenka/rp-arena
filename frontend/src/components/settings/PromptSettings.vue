@@ -3,6 +3,7 @@
 import {computed, reactive, ref} from 'vue'
 
 import {downloadText, getJson, postJson} from '@/api/client'
+import {confirmAction, notify} from '@/composables/appFeedback'
 import {arena} from '@/stores/arena'
 import type {ApiResult, ArenaConfig, PromptProfile} from '@/types'
 
@@ -29,9 +30,9 @@ function addPrompt(): void {
   open.add(id)
 }
 
-function removePrompt(index: number): void {
+async function removePrompt(index: number): Promise<void> {
   const profile = config.value.prompts[index]
-  if (confirm(`删除档案 ${profile.id}?`)) config.value.prompts.splice(index, 1)
+  if (profile && await confirmAction(`删除档案「${profile.id}」？`, {title: '删除提示词档案', confirmLabel: '删除', tone: 'danger'})) config.value.prompts.splice(index, 1)
 }
 
 function renamePrompt(index: number, raw: string): void {
@@ -40,7 +41,7 @@ function renamePrompt(index: number, raw: string): void {
   const next = raw.trim()
   if (!next || next === old) return
   if (config.value.prompts.some((item, itemIndex) => itemIndex !== index && item.id === next)) {
-    alert(`档案 id「${next}」已存在`)
+    notify(`档案 id「${next}」已存在`, 'error')
     return
   }
   profile.id = next
@@ -49,7 +50,7 @@ function renamePrompt(index: number, raw: string): void {
   for (const session of arena.state.sessions) if (session.prompt === old) session.prompt = next
   if (open.delete(old)) open.add(next)
   if (previews[old]) { previews[next] = previews[old]; delete previews[old] }
-  if (changed) alert(`${changed} 张卡片已跟随改为档案「${next}」（点「保存配置」生效）`)
+  if (changed) notify(`${changed} 张卡片已跟随改为档案「${next}」（点「保存配置」生效）`, 'success')
 }
 
 function beginImport(index: number): void {
@@ -82,9 +83,9 @@ async function importCard(event: Event): Promise<void> {
     }
     if (!profile.name && data.name) profile.name = data.name
     await arena.saveConfig()
-    alert(`已导入：pre_prompt ${base.length} 字符，世界书 ${worldbook.length} 条（已写入 assets/ 并保存配置）`)
+    notify(`已导入：pre_prompt ${base.length} 字符，世界书 ${worldbook.length} 条（已写入 assets/ 并保存配置）`, 'success')
   } catch (error) {
-    alert(`导入失败: ${error}`)
+    notify(`导入失败: ${error}`, 'error')
   }
 }
 
@@ -101,9 +102,7 @@ async function exportCard(profile: PromptProfile): Promise<void> {
     try { worldbook = (JSON.parse(await fileContent(profile.worldbook_file)) as {world_book?: unknown[]}).world_book || [] } catch { worldbook = [] }
     const card = {...cardTemplate, name: profile.name || profile.id, pre_prompt: base, world_book: worldbook}
     downloadText(JSON.stringify(card, null, 1), `${profile.name || profile.id}.json`)
-  } catch (error) {
-    alert(`导出失败: ${error}`)
-  }
+  } catch (error) { notify(`导出失败: ${error}`, 'error') }
 }
 
 async function preview(profile: PromptProfile): Promise<void> {

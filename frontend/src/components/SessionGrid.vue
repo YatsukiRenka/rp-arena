@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import {computed, onBeforeUnmount, onMounted, ref} from 'vue'
 
+import {confirmAction, notify} from '@/composables/appFeedback'
 import {arena} from '@/stores/arena'
 import AppIcon from './AppIcon.vue'
 import SessionCard from './SessionCard.vue'
@@ -37,21 +38,21 @@ function measure(): void {
 }
 
 async function add(): Promise<void> {
-  try { await arena.addSession() } catch (error) { alert(`添加会话失败: ${error}`) }
+  try { await arena.addSession() } catch (error) { notify(`添加会话失败: ${error}`, 'error') }
 }
 
 async function undo(id: string): Promise<void> {
-  try { await arena.undo(id) } catch (error) { alert(`撤回失败: ${error}`) }
+  try { await arena.undo(id) } catch (error) { notify(`撤回失败: ${error}`, 'error') }
 }
 
 async function reset(id: string): Promise<void> {
-  if (!confirm(`清空 #${id} 的对话?`)) return
-  try { await arena.resetSession(id) } catch (error) { alert(`清空失败: ${error}`) }
+  if (!await confirmAction(`清空 #${id} 的对话历史？`, {title: '清空会话', confirmLabel: '清空', tone: 'danger'})) return
+  try { await arena.resetSession(id) } catch (error) { notify(`清空失败: ${error}`, 'error') }
 }
 
 async function remove(id: string): Promise<void> {
-  if (!confirm(`确认删除卡片 #${id}?（对话历史文件保留在 state/ 下）`)) return
-  try { await arena.deleteSession(id) } catch (error) { alert(`删除失败: ${error}`) }
+  if (!await confirmAction(`确认删除卡片 #${id}？对话历史文件会保留在 state/ 下。`, {title: '删除会话卡片', confirmLabel: '删除', tone: 'danger'})) return
+  try { await arena.deleteSession(id) } catch (error) { notify(`删除失败: ${error}`, 'error') }
 }
 
 onMounted(() => {

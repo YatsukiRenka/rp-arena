@@ -3,6 +3,7 @@
 import {computed, onMounted, ref} from 'vue'
 
 import {getJson, postJson} from '@/api/client'
+import {confirmAction} from '@/composables/appFeedback'
 import {markdown} from '@/lib/markdown'
 import {arena} from '@/stores/arena'
 import type {AboutResponse, UpdateResponse} from '@/types'
@@ -51,7 +52,7 @@ async function checkUpdate(): Promise<void> {
 async function applyUpdate(): Promise<void> {
   if (!update.value?.available || !update.value.can_apply) return
   const target = update.value.latest_version || ''
-  if (!confirm(`更新到 v${target}?\n\n当前设置会先保存，服务随后重启；程序文件会自动备份，健康检查失败时自动回滚。`)) return
+  if (!await confirmAction(`更新到 v${target}？\n\n当前设置会先保存，服务随后重启；程序文件会自动备份，健康检查失败时自动回滚。`, {title: '安装软件更新', confirmLabel: '下载并更新'})) return
   applying.value = true
   updateStatus.value = '正在保存配置并下载更新…'
   try {
