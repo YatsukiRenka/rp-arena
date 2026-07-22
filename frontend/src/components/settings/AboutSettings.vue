@@ -14,6 +14,8 @@ const update = ref<UpdateResponse | null>(null)
 const updateStatus = ref('尚未检查')
 const checking = ref(false)
 const applying = ref(false)
+const allowBetaUpdates = ref(localStorage.getItem('rpa_update_beta') === '1')
+const checkedWithBeta = ref(false)
 
 const privacy = computed(() => about.value?.local_only && about.value?.telemetry === false
   ? '配置、密钥、会话和统计均保存在本地；应用仅监听本机且不包含遥测上传。'
@@ -33,20 +35,31 @@ async function load(): Promise<void> {
 }
 
 async function checkUpdate(): Promise<void> {
+  const includeBeta = allowBetaUpdates.value
   checking.value = true
   update.value = null
-  updateStatus.value = '正在连接 GitHub…'
+  checkedWithBeta.value = false
+  updateStatus.value = `正在检查${includeBeta ? ' Beta 与正式' : '正式'}版本…`
   try {
-    const response = await getJson<UpdateResponse>('/api/update/check', {cache: 'no-store'})
+    const response = await getJson<UpdateResponse>(`/api/update/check${includeBeta ? '?beta=1' : ''}`, {cache: 'no-store'})
     update.value = response
-    if (response.available) updateStatus.value = `发现 v${response.latest_version} · ${bytes(response.asset_size)}${response.can_apply ? '' : ' · Release 缺少可校验安装包'}`
-    else if (response.ahead) updateStatus.value = `当前 v${response.current_version} 高于最新 Release v${response.latest_version}`
+    checkedWithBeta.value = includeBeta
+    const releaseKind = response.prerelease ? ' · Beta 预发布' : ''
+    if (response.available) updateStatus.value = `发现 v${response.latest_version}${releaseKind} · ${bytes(response.asset_size)}${response.can_apply ? '' : ' · Release 缺少可校验安装包'}`
+    else if (response.ahead) updateStatus.value = `当前 v${response.current_version} 高于${includeBeta ? '所选通道' : '最新正式版'} v${response.latest_version}`
     else updateStatus.value = `当前 v${response.current_version} 已是最新版`
   } catch (error) {
     updateStatus.value = `检查失败: ${error}`
   } finally {
     checking.value = false
   }
+}
+
+function changeUpdateChannel(): void {
+  localStorage.setItem('rpa_update_beta', allowBetaUpdates.value ? '1' : '0')
+  checkedWithBeta.value = false
+  update.value = null
+  updateStatus.value = allowBetaUpdates.value ? '已允许 Beta 更新，请重新检查版本' : '仅检查正式版，请重新检查版本'
 }
 
 async function applyUpdate(): Promise<void> {
@@ -57,7 +70,7 @@ async function applyUpdate(): Promise<void> {
   updateStatus.value = '正在保存配置并下载更新…'
   try {
     await arena.saveConfig()
-    await postJson('/api/update/apply', {}, {headers: {'X-RP-Arena-Update': '1'}})
+    await postJson(`/api/update/apply${checkedWithBeta.value ? '?beta=1' : ''}`, {}, {headers: {'X-RP-Arena-Update': '1'}})
     updateStatus.value = `v${target} 已下载并校验，正在重启…`
     await waitForVersion(target)
   } catch (error) {
@@ -93,7 +106,7 @@ onMounted(load)
     <h2>RP Arena <span class="hint">{{ aboutError ? '信息加载失败' : `v${about?.version || ''}` }}</span></h2><div class="hint">多模型角色扮演提示词并行测试台</div>
     <div class="aboutgrid"><div class="k">当前方案</div><div>{{ about?.profile || '—' }}</div><div class="k">Python</div><div>{{ about?.python || '—' }}</div><div class="k">日志等级</div><div>{{ about?.log_level || '—' }}</div><div class="k">运行方式</div><div>仅监听本机 127.0.0.1</div><div class="k">开源许可</div><div><a :href="about?.license_url || 'https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE'" target="_blank" rel="noopener noreferrer">{{ about?.license || 'AGPL-3.0-only' }}</a></div><div class="k">版权所有</div><div>{{ about?.copyright || 'Copyright (C) 2026 Yatsuki Renka' }}</div></div>
     <div class="notice">{{ privacy }}</div>
-    <div class="updatebox"><div class="updatehead"><b>软件更新</b><span class="hint" role="status" aria-live="polite">{{ updateStatus }}</span><button class="sec" :disabled="checking || applying" @click="checkUpdate">检查更新</button><button v-if="update?.available" :disabled="!update.can_apply || applying" @click="applyUpdate">下载并更新</button></div><div v-if="update?.notes" class="updatenotes markdown update-notes-visible" v-html="markdown(update.notes)" /><a v-if="update?.release_url" class="updatelink update-link-visible" :href="update.release_url" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a><div class="hint update-copy">只在点击后连接 GitHub。更新器不会覆盖本地配置、密钥、会话、日志和自定义素材。</div></div>
+    <div class="updatebox"><div class="updatehead"><b>软件更新</b><span class="hint" role="status" aria-live="polite">{{ updateStatus }}</span><label class="update-channel" :class="{disabled: checking || applying}" title="允许检查和安装 Beta 预发布版本；该偏好只保存在本浏览器"><input v-model="allowBetaUpdates" type="checkbox" :disabled="checking || applying" aria-describedby="beta-update-copy" @change="changeUpdateChannel"><span>允许 Beta 更新</span></label><button class="sec" :disabled="checking || applying" @click="checkUpdate">检查更新</button><button v-if="update?.available" :disabled="!update.can_apply || applying" @click="applyUpdate">下载并更新</button></div><div v-if="update?.notes" class="updatenotes markdown update-notes-visible" v-html="markdown(update.notes)" /><a v-if="update?.release_url" class="updatelink update-link-visible" :href="update.release_url" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a><div id="beta-update-copy" class="hint update-copy">只在点击后连接 GitHub。默认只检查正式版；允许 Beta 后，该偏好仅保存在本浏览器。更新器不会覆盖本地配置、密钥、会话、日志和自定义素材。</div></div>
     <p class="hint">本程序不提供任何担保。你可以按照 GNU Affero General Public License v3.0 的条款重新分发和/或修改本程序。</p>
     <div class="aboutlinks"><a href="https://github.com/YatsukiRenka/rp-arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a><a href="https://github.com/YatsukiRenka/rp-arena/blob/main/README.md" target="_blank" rel="noopener noreferrer">使用说明</a><a href="https://github.com/YatsukiRenka/rp-arena/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a></div>
   </div>

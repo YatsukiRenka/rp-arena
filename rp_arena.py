@@ -24,7 +24,7 @@ from flask import Flask, request, jsonify, Response, send_file, render_template
 import requests
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.1.0-beta.1'
+APP_VERSION = '2.1.0-beta.2'
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, 'data')   # 全部运行期数据集中在这里,顶层只留程序与文档
 
@@ -51,6 +51,7 @@ USAGE_RESET_PATH = os.path.join(USAGE_DIR, '.reset.json')
 UPDATE_DIR = os.path.join(HERE, '.updates')
 UPDATE_REPO = 'YatsukiRenka/rp-arena'
 UPDATE_API = f'https://api.github.com/repos/{UPDATE_REPO}/releases/latest'
+UPDATE_RELEASES_API = f'https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=100'
 UPDATE_MAX_BYTES = 100 * 1024 * 1024
 os.makedirs(STATE_DIR, exist_ok=True)
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -994,11 +995,11 @@ def _version_tuple(value):
     # SemVer: 同一主版本的预发布版本低于正式版；build metadata 不影响优先级。
     return int(major), int(minor), int(patch), 0 if prerelease else 1, prerelease_key
 
-def latest_release():
-    """读取公开的 GitHub 最新正式 Release,不发送本地配置或使用数据。"""
+def latest_release(include_beta=False):
+    """读取公开的 GitHub Release；默认只跟踪正式版，Beta 需由用户显式允许。"""
     try:
         response = requests.get(
-            UPDATE_API,
+            UPDATE_RELEASES_API if include_beta else UPDATE_API,
             headers={
                 'Accept': 'application/vnd.github+json',
                 'User-Agent': f'RP-Arena/{APP_VERSION}',
@@ -1007,6 +1008,24 @@ def latest_release():
         )
         response.raise_for_status()
         data = response.json()
+        if include_beta:
+            if not isinstance(data, list):
+                raise ValueError('GitHub Release 列表格式异常')
+            candidates = []
+            for release in data:
+                if not isinstance(release, dict) or release.get('draft'):
+                    continue
+                tag = str(release.get('tag_name') or '')
+                version = tag[1:] if tag.startswith('v') else tag
+                try:
+                    candidates.append((_version_tuple(version), release))
+                except ValueError:
+                    continue
+            if not candidates:
+                raise ValueError('GitHub 没有可用的正式或 Beta Release')
+            data = max(candidates, key=lambda item: item[0])[1]
+        elif not isinstance(data, dict):
+            raise ValueError('GitHub 最新 Release 格式异常')
     except (requests.RequestException, ValueError) as exc:
         raise RuntimeError(f'无法读取 GitHub Release: {exc}') from exc
     tag = str(data.get('tag_name') or '')
@@ -1022,6 +1041,8 @@ def latest_release():
     public = {
         'current_version': APP_VERSION,
         'latest_version': latest,
+        'channel': 'beta' if include_beta else 'stable',
+        'prerelease': bool(data.get('prerelease')) or '-' in latest,
         'available': latest_key > current_key,
         'ahead': current_key > latest_key,
         'release_url': data.get('html_url') or f'https://github.com/{UPDATE_REPO}/releases/tag/{tag}',
@@ -1207,9 +1228,10 @@ def api_update_check():
         if UPDATE_BUSY:
             return jsonify({'ok': False, 'error': '更新已经在进行中'}), 409
     try:
-        info = latest_release()
-        LOG.info('update check current=%s latest=%s available=%s',
-                 APP_VERSION, info['latest_version'], info['available'])
+        include_beta = request.args.get('beta') == '1'
+        info = latest_release(include_beta)
+        LOG.info('update check current=%s latest=%s channel=%s available=%s',
+                 APP_VERSION, info['latest_version'], info['channel'], info['available'])
         return jsonify({'ok': True, **_public_release(info)})
     except Exception as exc:
         LOG.warning('update check failed: %s', exc)
@@ -1225,11 +1247,12 @@ def api_update_apply():
             return jsonify({'ok': False, 'error': '更新已经在进行中'}), 409
         UPDATE_BUSY = True
     try:
-        info = latest_release()
+        include_beta = request.args.get('beta') == '1'
+        info = latest_release(include_beta)
         archive_path = download_update(info)
         process = spawn_updater(archive_path, info)
-        LOG.info('update prepared target=%s updater_pid=%s asset=%s',
-                 info['latest_version'], process.pid, info['asset_name'])
+        LOG.info('update prepared target=%s channel=%s updater_pid=%s asset=%s',
+                 info['latest_version'], info['channel'], process.pid, info['asset_name'])
         threading.Thread(target=_exit_for_update, daemon=True).start()
         return jsonify({
             'ok': True,

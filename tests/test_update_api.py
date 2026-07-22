@@ -14,6 +14,8 @@ def release_info(available=True):
     return {
         'current_version': '1.1.2',
         'latest_version': '1.1.3' if available else '1.1.2',
+        'channel': 'stable',
+        'prerelease': False,
         'available': available,
         'ahead': False,
         'release_url': 'https://github.com/YatsukiRenka/rp-arena/releases/tag/v1.1.3',
@@ -61,6 +63,19 @@ class UpdateApiTests(unittest.TestCase):
         self.assertTrue(data['available'])
         self.assertNotIn('_asset_url', data)
         self.assertNotIn('_asset_digest', data)
+        latest.assert_called_once_with(False)
+
+    @mock.patch.object(rp_arena, 'latest_release')
+    def test_check_uses_beta_channel_when_requested(self, latest):
+        beta = release_info()
+        beta.update({'latest_version': '2.1.0-beta.2', 'channel': 'beta', 'prerelease': True})
+        latest.return_value = beta
+        response = self.client.get('/api/update/check?beta=1')
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data['channel'], 'beta')
+        self.assertTrue(data['prerelease'])
+        latest.assert_called_once_with(True)
 
     def test_apply_requires_confirmation_header(self):
         response = self.client.post('/api/update/apply', json={})
@@ -83,6 +98,25 @@ class UpdateApiTests(unittest.TestCase):
             info = rp_arena.latest_release()
         self.assertTrue(info['ahead'])
         self.assertFalse(info['available'])
+        self.assertEqual(info['channel'], 'stable')
+
+    @mock.patch.object(rp_arena.requests, 'get')
+    def test_latest_release_selects_highest_beta_when_enabled(self, get):
+        response = mock.Mock()
+        response.json.return_value = [
+            {'tag_name': 'not-a-version', 'draft': False, 'assets': []},
+            {'tag_name': 'v2.0.0', 'draft': False, 'prerelease': False, 'assets': []},
+            {'tag_name': 'v2.1.0-beta.2', 'draft': False, 'prerelease': True, 'assets': []},
+            {'tag_name': 'v9.0.0', 'draft': True, 'prerelease': True, 'assets': []},
+        ]
+        get.return_value = response
+        with mock.patch.object(rp_arena, 'APP_VERSION', '2.0.0'):
+            info = rp_arena.latest_release(True)
+        self.assertEqual(info['latest_version'], '2.1.0-beta.2')
+        self.assertEqual(info['channel'], 'beta')
+        self.assertTrue(info['prerelease'])
+        self.assertTrue(info['available'])
+        self.assertEqual(get.call_args.args[0], rp_arena.UPDATE_RELEASES_API)
 
     @mock.patch.object(rp_arena.threading, 'Thread')
     @mock.patch.object(rp_arena, 'spawn_updater')
@@ -103,6 +137,26 @@ class UpdateApiTests(unittest.TestCase):
         spawn.assert_called_once()
         thread.assert_called_once()
         thread.return_value.start.assert_called_once()
+        latest.assert_called_once_with(False)
+
+    @mock.patch.object(rp_arena.threading, 'Thread')
+    @mock.patch.object(rp_arena, 'spawn_updater')
+    @mock.patch.object(rp_arena, 'download_update')
+    @mock.patch.object(rp_arena, 'latest_release')
+    def test_apply_uses_beta_channel_when_requested(self, latest, download, spawn, thread):
+        beta = release_info()
+        beta.update({'latest_version': '2.1.0-beta.2', 'channel': 'beta', 'prerelease': True})
+        latest.return_value = beta
+        download.return_value = 'C:/temp/rp-arena-v2.1.0-beta.2.zip'
+        spawn.return_value.pid = 12345
+        response = self.client.post(
+            '/api/update/apply?beta=1',
+            json={},
+            headers={'X-RP-Arena-Update': '1'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()['ok'])
+        latest.assert_called_once_with(True)
 
     def test_send_done_event_contains_saved_message_and_meta(self):
         config = {

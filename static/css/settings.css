@@ -49,6 +49,9 @@
 .updatebox{margin:18px 0;padding:13px}
 .updatehead{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 .updatehead .hint{flex:1}
+.update-channel{min-height:36px;display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;font-weight:620;white-space:nowrap;cursor:pointer;user-select:none}.update-channel.disabled{opacity:.58;cursor:not-allowed}
+.update-channel input{appearance:none;width:17px;height:17px;min-height:17px;margin:0;padding:0;border:1px solid var(--input-bd);border-radius:5px;background:var(--input-bg) center/0 no-repeat;transition:background-color .15s var(--ease-out),background-size .15s var(--ease-out),border-color .15s var(--ease-out),transform .1s var(--ease-out)}
+.update-channel input:checked{border-color:var(--accent);background-color:var(--accent);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 9'%3E%3Cpath d='M1 4.5 4.2 7.5 11 1' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-size:11px 8px}.update-channel input:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(10,132,255,.28),0 0 0 1px var(--accent)}.update-channel input:disabled{cursor:not-allowed}.update-channel:not(.disabled):active input{transform:scale(.94)}
 .updatenotes{display:none;margin-top:11px;padding:10px;border-radius:var(--radius-control);background:var(--bg-raised);font-size:12px}
 .updatenotes.update-notes-visible{display:block}.updatelink{display:none;margin-top:10px;font-size:12px}.updatelink.update-link-visible{display:inline-block}
 .update-copy{margin-top:8px}
@@ -77,8 +80,8 @@
  .mrow{flex-wrap:wrap;align-items:stretch}.mrow>span{width:100%;flex:1 0 100%}.mrow input,.mrow .app-select{flex:1 1 150px}
  .frow{align-items:stretch}.frow>.lab{width:100%!important;flex:1 0 100%!important}.usagefilters label{flex:1 1 100%;justify-content:space-between}.usagefilters label .app-select,.usagefilters label input{flex:1;min-width:0}
  .mitem{flex-wrap:wrap}.mitem .st{max-width:100%;flex:1 0 100%;white-space:normal}.reprow{flex-direction:column}.reprow>.fx:not(button){display:none}
- .aboutcard{padding:14px}.aboutgrid{grid-template-columns:1fr;gap:3px}.aboutgrid .k{margin-top:8px}.updatehead .hint{flex:1 0 100%;order:3}
+ .aboutcard{padding:14px}.aboutgrid{grid-template-columns:1fr;gap:3px}.aboutgrid .k{margin-top:8px}.updatehead .hint{flex:1 0 100%;order:3}.update-channel{order:2}
  #feditor .panel{padding:14px}
  .app-notices{top:max(78px,env(safe-area-inset-top));right:8px;left:8px;align-items:stretch}.app-notice{width:100%}.feedback-overlay{padding:12px}.feedback-dialog{padding:18px}
 }
-@media (pointer:coarse){.tab{min-height:44px}}
+@media (pointer:coarse){.tab{min-height:44px}.update-channel{min-height:44px}.update-channel input{width:20px;height:20px;min-height:20px}}
