@@ -12,7 +12,7 @@
 .brand-subtitle{margin-top:4px;color:var(--tertiary);font-size:11px;font-weight:520;letter-spacing:.012em}
 .profile-pill{min-width:180px;display:flex;align-items:center;gap:8px;padding:4px 5px 4px 11px;border:1px solid var(--border2);border-radius:15px;background:var(--surface)}
 .profile-pill label{color:var(--tertiary);font-size:11px;white-space:nowrap}
-.profile-pill #profSel{flex:1;width:120px;min-height:30px;border:0;background-color:transparent;font-size:12px;font-weight:640}
+.profile-pill .app-select{flex:1;width:120px}.profile-pill #profSel{min-height:30px;border:0;background-color:transparent;font-size:12px;font-weight:640}
 .workspace-summary{display:flex;align-items:center;gap:7px;min-width:max-content;color:var(--muted);font-size:12px}
 .status-dot{width:7px;height:7px;border-radius:var(--radius-pill);background:var(--success);box-shadow:0 0 0 3px color-mix(in srgb,var(--success) 16%,transparent)}
 .top-actions{min-width:0;display:flex;align-items:center;gap:5px;margin-left:auto}
@@ -36,7 +36,7 @@
 .card-actions{display:flex;align-items:center;gap:2px}
 .card-actions button{width:30px;height:30px;min-height:30px;padding:0;border-radius:9px}
 .card-selectors{grid-column:1/-1;display:grid;grid-template-columns:minmax(92px,.85fr) minmax(130px,1.3fr) minmax(92px,1fr);gap:6px}
-.card-selectors select{width:100%;height:32px;min-height:32px;padding:5px 25px 5px 8px;border-color:transparent;border-radius:9px;background-color:var(--input-bg);font-size:12px;text-overflow:ellipsis}
+.card-selectors .app-select__trigger{width:100%;height:32px;min-height:32px;padding:5px 8px;border-color:transparent;border-radius:9px;background-color:var(--input-bg);font-size:12px;text-overflow:ellipsis}
 .hist{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px;font-size:13.5px;line-height:1.46;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-gutter:stable}
 .u,.a{width:fit-content;max-width:90%;margin:8px 0;padding:8px 10px;border-radius:14px;white-space:normal}
 .u{margin-left:auto;color:var(--user);background:var(--accent);border-bottom-right-radius:5px}
@@ -100,7 +100,7 @@
  .brand{min-width:0}.brand-mark{width:34px;height:34px;border-radius:10px}.brand-subtitle{display:none}
  .profile-pill{grid-column:1/-1;grid-row:2;width:100%;min-width:0}.top-actions{grid-column:2;grid-row:1;max-width:calc(100vw - 180px);overflow-x:auto}.top-actions button,#gh{flex:0 0 36px}.top-actions .destructive-compact{display:none}
  #grid{grid-template-columns:minmax(0,1fr)!important;gap:10px;padding-top:132px;padding-bottom:104px}
- .card,#addcard{border-radius:16px}.card-selectors{grid-template-columns:1fr 1fr}.card-selectors select:nth-child(2){grid-column:1/-1;grid-row:1}
+ .card,#addcard{border-radius:16px}.card-selectors{grid-template-columns:1fr 1fr}.card-selectors .app-select:nth-child(2){grid-column:1/-1;grid-row:1}
  .broadcast-dock{bottom:max(8px,env(safe-area-inset-bottom));padding:6px}.broadcast-hint{display:none}.broadcast-field{padding-left:9px}.broadcast-field button span{display:none}.broadcast-field button{width:42px;padding:0}
 }
 @media (pointer:coarse){

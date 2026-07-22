@@ -2,7 +2,9 @@
 <script setup lang="ts">
 import {nextTick, onMounted, ref, watch} from 'vue'
 
+import {confirmAction, notify} from '@/composables/appFeedback'
 import {arena} from '@/stores/arena'
+import AppFeedback from './components/AppFeedback.vue'
 import AppHeader from './components/AppHeader.vue'
 import BroadcastDock from './components/BroadcastDock.vue'
 import FileEditorDialog from './components/FileEditorDialog.vue'
@@ -27,9 +29,7 @@ async function openSettings(): Promise<void> {
     await arena.reloadSettings()
     settingsReturnFocus = returnTarget
     settingsOpen.value = true
-  } catch (error) {
-    alert(`设置加载失败: ${error}`)
-  }
+  } catch (error) { notify(`设置加载失败: ${error}`, 'error') }
 }
 
 function closeSettings(): void {
@@ -42,7 +42,7 @@ function closeSettings(): void {
 
 function openFile(path: string): void {
   if (!path) {
-    alert('先填文件路径')
+    notify('先填文件路径', 'error')
     return
   }
   fileReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -58,17 +58,17 @@ function closeFile(): void {
 
 async function switchProfile(name: string): Promise<void> {
   try { await arena.profileAction('load', name) }
-  catch (error) { alert(`切换方案失败: ${error}`) }
+  catch (error) { notify(`切换方案失败: ${error}`, 'error') }
 }
 
 async function undoAll(): Promise<void> {
-  if (!confirm('对所有卡片撤回最近一轮?')) return
-  try { await arena.undoAll() } catch (error) { alert(`全部撤回失败: ${error}`) }
+  if (!await confirmAction('对所有卡片撤回最近一轮？', {title: '撤回全部会话', confirmLabel: '撤回'})) return
+  try { await arena.undoAll() } catch (error) { notify(`全部撤回失败: ${error}`, 'error') }
 }
 
 async function resetAll(): Promise<void> {
-  if (!confirm('清空所有卡片的对话历史?')) return
-  try { await arena.resetAll() } catch (error) { alert(`全部清空失败: ${error}`) }
+  if (!await confirmAction('清空所有卡片的对话历史？此操作不会影响渠道、提示词或用量统计。', {title: '清空全部历史', confirmLabel: '清空', tone: 'danger'})) return
+  try { await arena.resetAll() } catch (error) { notify(`全部清空失败: ${error}`, 'error') }
 }
 
 function broadcast(content: string): void {
@@ -80,6 +80,7 @@ onMounted(() => void arena.refresh().catch(() => undefined))
 
 <template>
   <IconSprite />
+  <AppFeedback />
   <AppHeader
     :profiles="arena.state.profiles?.list || []"
     :current-profile="arena.state.profiles?.current || ''"

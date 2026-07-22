@@ -3,6 +3,7 @@
 import {onMounted, ref} from 'vue'
 
 import {getJson, postJson} from '@/api/client'
+import {notify} from '@/composables/appFeedback'
 import type {ApiResult} from '@/types'
 
 const props = defineProps<{path: string}>()
@@ -32,9 +33,9 @@ async function load(): Promise<void> {
 async function save(): Promise<void> {
   try {
     await postJson('/api/file', {path: props.path, content: content.value})
-    alert('已保存')
+    notify('文件已保存', 'success')
   } catch (caught) {
-    alert(`保存失败: ${caught}`)
+    notify(`保存失败: ${caught}`, 'error')
   }
 }
 

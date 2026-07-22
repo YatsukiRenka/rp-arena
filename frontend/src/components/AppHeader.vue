@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import AppIcon from './AppIcon.vue'
+import AppSelect, {type SelectValue} from './AppSelect.vue'
 
 defineProps<{
   profiles: string[]
@@ -18,8 +19,8 @@ const emit = defineEmits<{
   theme: []
 }>()
 
-function selectProfile(event: Event): void {
-  emit('profile', (event.target as HTMLSelectElement).value)
+function selectProfile(value: SelectValue): void {
+  emit('profile', String(value))
 }
 </script>
 
@@ -31,9 +32,7 @@ function selectProfile(event: Event): void {
     </div>
     <div class="profile-pill">
       <label for="profSel">当前方案</label>
-      <select id="profSel" :value="currentProfile" title="配置方案（切换时当前方案自动保存）" aria-label="当前配置方案" @change="selectProfile">
-        <option v-for="name in profiles" :key="name" :value="name">{{ name }}</option>
-      </select>
+      <AppSelect id="profSel" :model-value="currentProfile" :options="profiles.map(name => ({value: name, label: name}))" title="配置方案（切换时当前方案自动保存）" aria-label="当前配置方案" @update:model-value="selectProfile" />
     </div>
     <div class="workspace-summary" aria-live="polite"><span class="status-dot" />{{ sessionCount }} 个会话</div>
     <nav class="top-actions" aria-label="会话工具">

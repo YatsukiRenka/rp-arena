@@ -5,6 +5,7 @@ import {computed, nextTick, onMounted, reactive, ref, watch} from 'vue'
 import {markdown} from '@/lib/markdown'
 import type {ArenaConfig, Session, SessionParams, StreamView, ThinkingMode} from '@/types'
 import AppIcon from './AppIcon.vue'
+import AppSelect, {type SelectValue} from './AppSelect.vue'
 import MessageBubble from './MessageBubble.vue'
 
 const props = defineProps<{
@@ -44,13 +45,24 @@ const models = computed(() => {
   return [...new Set([props.session.model, ...(channel?.models || [])].filter(Boolean))]
 })
 
+const channelOptions = computed(() => [
+  ...(props.config.channels.some(item => item.id === props.session.channel) ? [] : [{value: props.session.channel, label: `⚠ ${props.session.channel}（失效）`}]),
+  ...props.config.channels.map(channel => ({value: channel.id, label: channel.name || channel.id})),
+])
+const modelOptions = computed(() => models.value.map(model => ({value: model, label: model})))
+const promptOptions = computed(() => props.config.prompts.map(prompt => ({value: prompt.id, label: prompt.name || prompt.id})))
+
 const title = computed(() => {
   const channel = props.config.channels.find(item => item.id === props.session.channel)
   return [channel?.name || channel?.id, props.session.model].filter(Boolean).join(' · ') || '未配置模型'
 })
 
-function selected(event: Event, key: 'channel' | 'model' | 'prompt'): void {
-  emit('setField', props.index, key, (event.target as HTMLSelectElement).value)
+function selected(value: SelectValue, key: 'channel' | 'model' | 'prompt'): void {
+  emit('setField', props.index, key, String(value))
+}
+
+function setThinkingMode(value: SelectValue): void {
+  paramsDraft.thinkingMode = String(value) as '' | ThinkingMode
 }
 
 function fit(): void {
@@ -123,16 +135,9 @@ onMounted(scrollBottom)
         <button class="warn" title="删除会话" :disabled="sending" :aria-label="`删除会话 #${session.id}`" @click="emit('remove', session.id)"><AppIcon name="trash" /></button>
       </div>
       <div class="card-selectors">
-        <select title="渠道" :disabled="sending" :aria-label="`会话 #${session.id} 渠道`" :value="session.channel" @change="selected($event, 'channel')">
-          <option v-if="!config.channels.some(item => item.id === session.channel)" :value="session.channel">⚠ {{ session.channel }}（失效）</option>
-          <option v-for="channel in config.channels" :key="channel.id" :value="channel.id">{{ channel.name || channel.id }}</option>
-        </select>
-        <select title="模型" :disabled="sending" :aria-label="`会话 #${session.id} 模型`" :value="session.model" @change="selected($event, 'model')">
-          <option v-for="model in models" :key="model" :value="model">{{ model }}</option>
-        </select>
-        <select title="提示词" :disabled="sending" :aria-label="`会话 #${session.id} 提示词`" :value="session.prompt" @change="selected($event, 'prompt')">
-          <option v-for="prompt in config.prompts" :key="prompt.id" :value="prompt.id">{{ prompt.name || prompt.id }}</option>
-        </select>
+        <AppSelect title="渠道" :disabled="sending" :aria-label="`会话 #${session.id} 渠道`" :model-value="session.channel" :options="channelOptions" @update:model-value="selected($event, 'channel')" />
+        <AppSelect title="模型" :disabled="sending" :aria-label="`会话 #${session.id} 模型`" :model-value="session.model" :options="modelOptions" @update:model-value="selected($event, 'model')" />
+        <AppSelect title="提示词" :disabled="sending" :aria-label="`会话 #${session.id} 提示词`" :model-value="session.prompt" :options="promptOptions" @update:model-value="selected($event, 'prompt')" />
       </div>
     </div>
 
@@ -153,8 +158,8 @@ onMounted(scrollBottom)
       <h4>参数 <span class="hint">#{{ session.id }}</span></h4>
       <div class="mrow"><span>temperature</span><input v-model="paramsDraft.temperature" type="number" step="0.1"></div>
       <div class="mrow"><span>max_tokens</span><input v-model="paramsDraft.maxTokens" type="number" step="100"></div>
-      <div class="mrow"><span>流式输出</span><select v-model="paramsDraft.stream"><option :value="true">开启（默认）</option><option :value="false">关闭</option></select></div>
-      <div class="mrow"><span>思维预算</span><select v-model="paramsDraft.thinkingMode"><option value="">不设置（跟随默认）</option><option value="off">关闭思考</option><option value="low">低（≈2k）</option><option value="medium">中（≈8k）</option><option value="high">高（≈16k）</option><option value="custom">自定义 tokens</option></select></div>
+      <div class="mrow"><span>流式输出</span><AppSelect :model-value="paramsDraft.stream" :options="[{value: true, label: '开启（默认）'}, {value: false, label: '关闭'}]" aria-label="流式输出" @update:model-value="paramsDraft.stream = $event === true" /></div>
+      <div class="mrow"><span>思维预算</span><AppSelect :model-value="paramsDraft.thinkingMode" :options="[{value: '', label: '不设置（跟随默认）'}, {value: 'off', label: '关闭思考'}, {value: 'low', label: '低（≈2k）'}, {value: 'medium', label: '中（≈8k）'}, {value: 'high', label: '高（≈16k）'}, {value: 'custom', label: '自定义 tokens'}]" aria-label="思维预算" @update:model-value="setThinkingMode" /></div>
       <div v-if="paramsDraft.thinkingMode === 'custom'" class="mrow"><span>预算 tokens</span><input v-model="paramsDraft.thinkingBudget" type="number" step="1024"></div>
       <div class="pop-actions"><button class="sec" @click="paramsOpen = false">取消</button><button @click="saveParams">保存</button></div>
     </div>
