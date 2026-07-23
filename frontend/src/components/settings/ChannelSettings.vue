@@ -8,6 +8,24 @@ import {arena} from '@/stores/arena'
 import type {ArenaConfig, Channel, ChannelType} from '@/types'
 import AppSelect, {type SelectValue} from '../AppSelect.vue'
 
+const defaultBaseUrls: Record<ChannelType, string> = {
+  openai: 'https://api.openai.com/v1',
+  anthropic: 'https://api.anthropic.com',
+  gemini: 'https://generativelanguage.googleapis.com',
+  deepseek: 'https://api.deepseek.com',
+  glm: 'https://open.bigmodel.cn/api/paas/v4',
+  'openai-compatible': '',
+}
+
+const channelTypeOptions: {value: ChannelType; label: string}[] = [
+  {value: 'openai', label: 'OpenAI'},
+  {value: 'anthropic', label: 'Anthropic'},
+  {value: 'gemini', label: 'Gemini'},
+  {value: 'deepseek', label: 'Deepseek'},
+  {value: 'glm', label: 'GLM'},
+  {value: 'openai-compatible', label: 'OpenAI兼容'},
+]
+
 const config = computed(() => arena.state.config as ArenaConfig)
 const addModels = reactive<Record<string, string>>({})
 const statuses = reactive<Record<string, {text: string; kind: 'idle' | 'ok' | 'error'}>>({})
@@ -35,7 +53,14 @@ function addChannel(): void {
   let number = config.value.channels.length + 1
   while (channelIds.has(`ch${number}`)) number++
   const id = `ch${number}`
-  config.value.channels.push({id, name: '', type: 'openai', base_url: '', api_key: '', models: []})
+  config.value.channels.push({
+    id,
+    name: '',
+    type: 'openai',
+    base_url: defaultBaseUrls.openai,
+    api_key: '',
+    models: [],
+  })
   selectedId.value = id
 }
 
@@ -111,14 +136,32 @@ function statusFor(channel: Channel, model: string) {
   return statuses[`${channel.id}\u0000${model}`]
 }
 
+function channelTypeLabel(type: ChannelType | undefined): string {
+  return channelTypeOptions.find((option) => option.value === type)?.label ?? String(type || 'openai')
+}
+
+function normalizedUrl(value: string): string {
+  return value.trim().replace(/\/+$/, '')
+}
+
+function isOfficialBaseUrl(value: string, type: ChannelType): boolean {
+  const official = defaultBaseUrls[type]
+  return Boolean(official) && normalizedUrl(value) === normalizedUrl(official)
+}
+
 function setChannelType(channel: Channel, value: SelectValue): void {
-  channel.type = String(value) as ChannelType
+  const previousType = channel.type || 'openai'
+  const nextType = String(value) as ChannelType
+  if (!channel.base_url.trim() || isOfficialBaseUrl(channel.base_url, previousType)) {
+    channel.base_url = defaultBaseUrls[nextType]
+  }
+  channel.type = nextType
 }
 </script>
 
 <template>
   <div class="channel-settings">
-    <p class="hint">type: openai=OpenAI兼容 · anthropic=Claude原生 · gemini=Gemini原生。模型列表供卡片下拉选择；「测试」会发一条 ping 验证可用性。</p>
+    <p class="hint">六类渠道均按官方协议调用：OpenAI、Anthropic、Gemini、Deepseek、GLM 与 OpenAI 兼容。前五类会预填官方端点；切换类型时，已填写的自定义端点不会被覆盖。</p>
     <div class="channel-workspace">
       <aside class="channel-sidebar" aria-label="渠道列表">
         <div class="channel-sidebar__head">
@@ -130,7 +173,7 @@ function setChannelType(channel: Channel, value: SelectValue): void {
             <span class="channel-list__marker" aria-hidden="true" />
             <span class="channel-list__copy">
               <strong>{{ channel.name || channel.id }}</strong>
-              <span>{{ channel.id }} · {{ channel.type || 'openai' }}</span>
+              <span>{{ channel.id }} · {{ channelTypeLabel(channel.type) }}</span>
             </span>
             <span class="channel-list__count">{{ channel.models?.length || 0 }}</span>
           </button>
@@ -147,7 +190,7 @@ function setChannelType(channel: Channel, value: SelectValue): void {
             <div>
               <p class="channel-detail__eyebrow">渠道设置</p>
               <h2>{{ selectedChannel.name || selectedChannel.id }}</h2>
-              <p class="hint">{{ selectedChannel.id }} · {{ selectedChannel.type || 'openai' }} · {{ selectedChannel.models?.length || 0 }} 个模型</p>
+              <p class="hint">{{ selectedChannel.id }} · {{ channelTypeLabel(selectedChannel.type) }} · {{ selectedChannel.models?.length || 0 }} 个模型</p>
             </div>
             <button class="warn" type="button" @click="removeChannel(selectedIndex)">删除渠道</button>
           </header>
@@ -163,7 +206,7 @@ function setChannelType(channel: Channel, value: SelectValue): void {
               <div class="channel-field-grid">
                 <label class="channel-field"><span class="lab">渠道 ID</span><input :value="selectedChannel.id" @change="renameChannel(selectedIndex, ($event.target as HTMLInputElement).value)"></label>
                 <label class="channel-field"><span class="lab">名称</span><input v-model="selectedChannel.name"></label>
-                <div class="channel-field"><span class="lab">类型</span><AppSelect :model-value="selectedChannel.type" :options="(['openai', 'anthropic', 'gemini'] as ChannelType[]).map(type => ({value: type, label: type}))" aria-label="渠道类型" @update:model-value="setChannelType(selectedChannel, $event)" /></div>
+                <div class="channel-field"><span class="lab">类型</span><AppSelect :model-value="selectedChannel.type" :options="channelTypeOptions" aria-label="渠道类型" @update:model-value="setChannelType(selectedChannel, $event)" /></div>
               </div>
             </section>
 
@@ -175,7 +218,7 @@ function setChannelType(channel: Channel, value: SelectValue): void {
                 </div>
               </div>
               <div class="channel-field-grid">
-                <label class="channel-field channel-field--wide"><span class="lab">base_url</span><input v-model="selectedChannel.base_url" placeholder="https://…"></label>
+                <label class="channel-field channel-field--wide"><span class="lab">base_url</span><input v-model="selectedChannel.base_url" :placeholder="defaultBaseUrls[selectedChannel.type] || 'https://…'"></label>
                 <label class="channel-field channel-field--wide"><span class="lab">api_key</span><input v-model="selectedChannel.api_key" type="password"></label>
                 <label v-if="selectedChannel.type === 'anthropic'" class="channel-checkbox"><input type="checkbox" :checked="selectedChannel.cc_disguise !== false" @change="selectedChannel.cc_disguise = ($event.target as HTMLInputElement).checked"> 伪装 Claude Code</label>
               </div>

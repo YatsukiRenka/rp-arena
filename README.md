@@ -22,9 +22,9 @@ RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话
 
 ## 特性
 
-- **三协议渠道**:OpenAI 兼容 `/chat/completions`、Claude 原生 `/v1/messages`、Gemini 原生 `streamGenerateContent`(自动兼容仅实现 SSE 路由的中转);端点/密钥逐渠道自定义,支持第三方中转。
+- **六类渠道**:OpenAI 官方 Responses API、Anthropic Messages API、Gemini Interactions API(可回退 GenerateContent)、DeepSeek、GLM 以及 OpenAI 兼容 Chat Completions;端点/密钥逐渠道自定义,支持第三方中转。
 - **配置方案**:多套完整配置(渠道/提示词/卡片 = 一张游戏卡)命名保存,顶栏一键切换;各方案对话历史相互隔离,切换时自动保存;支持新建/另存/重命名/删除,以及导出为独立 JSON 文件与导入。
-- **流式输出**(默认开,可按卡片关闭),支持思维预算(自动映射 `reasoning_effort` / `thinking.budget_tokens` / `thinkingConfig.thinkingBudget`)。
+- **流式输出**(默认开,可按卡片关闭),卡片按渠道显示官方原生的推理设置,不再把不同厂商的推理机制混成同一个“思维预算”。
 - **消息体验**:双边消息 Markdown 渲染,AI 流式回复期间即时排版;回复完成后复制按钮、token 与耗时统计立即可用。点击统计可查看输入/输出/思考、缓存创建/命中 token、缓存命中率、总耗时和首字延迟——token 优先取上游 usage,缺失时本地估算并标注。
 - **世界书触发模拟**:`.+` 常驻条目每轮注入,其余条目按关键词扫描最近 N 条消息命中才注入——复现常见角色卡平台的行为。
 - **提示词档案 + 替换规则**:框架文件 + 世界书 + 直填的自定义提示词(人设/额外规则)拼装成 System;替换规则逐条「查找 → 替换」编辑,依序作用于拼装结果,不改源文件即可做 A/B 消融、删协议、改措辞等变体;带拼装预览。
@@ -128,11 +128,24 @@ python rp_arena.py
 | 块 | 字段 |
 |---|---|
 | 顶层 | `port` `profile` `log_level`(`DEBUG`/`INFO`/`WARNING`/`ERROR`) |
-| `channels` | `id` `type`(openai/anthropic/gemini) `base_url` `api_key` `models[]` `cc_disguise` `ctx1m{模型名:true}`(后两项仅 anthropic) |
+| `channels` | `id` `type`(`openai`/`anthropic`/`gemini`/`deepseek`/`glm`/`openai-compatible`) `base_url` `api_key` `models[]` `cc_disguise` `ctx1m{模型名:true}`(后两项仅 anthropic) |
 | `prompts` | `id` `base_prompt_file` `worldbook_file` `persona`(直填自定义提示词) `scan_depth` `replacements[["查找","替换"],...]` |
-| `sessions` | `id` `channel` `model` `prompt` `params{temperature,max_tokens,stream,thinking_mode,thinking_budget}` |
+| `sessions` | `id` `channel` `model` `prompt` `params{temperature,max_tokens,stream,…渠道专属推理字段}` |
 
 顶层 `profile` 字段记录当前方案名,对话历史存于 `data/state/<方案名>/`。
+
+### 渠道与推理设置
+
+| 类型 | 新建时预填的官方 `base_url` | 卡片专属设置 |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | Responses API 的 `reasoning.effort` 与 `reasoning.mode` |
+| Anthropic | `https://api.anthropic.com` | adaptive/disabled/manual thinking、展示方式、`output_config.effort`、旧模型手动 token 预算 |
+| Gemini | `https://generativelanguage.googleapis.com` | Interactions/GenerateContent、`thinking_level`、`thinking_summaries` 或旧接口的 `thinkingBudget` |
+| Deepseek | `https://api.deepseek.com` | `thinking.type`、`reasoning_effort`(`high`/`max`)；启用思考时自动省略 `temperature` |
+| GLM | `https://open.bigmodel.cn/api/paas/v4` | `thinking.type` 与 `reasoning_effort`（后者仅 GLM-5.2 及以上） |
+| OpenAI兼容 | 手动填写 | 仅通用 Chat Completions 参数，不自动发送厂商私有推理字段 |
+
+切换渠道类型时，地址为空或仍是原类型的官方地址，才会替换为目标类型的官方地址；任何其他已填地址都会原样保留。旧卡片里的 `thinking_mode` / `thinking_budget` 仍可读取；在卡片参数中保存后会迁移为当前渠道的专属字段。
 
 世界书 JSON 格式见 `samples/sample_worldbook.json` 内注释,兼容常见「世界书模板」导入格式。
 
@@ -167,7 +180,7 @@ data/                  # 全部运行期数据(gitignore,含密钥)
 
 - 仅监听 `127.0.0.1`,面向本机使用;`data/` 下的活动配置与方案快照均含密钥,已在 `.gitignore` 中排除,请勿提交;「导出所选」得到的方案文件同样含密钥,请勿外传。
 - 首次升级到独立用量账本时,程序会把现有会话中的统计元数据迁入 `usage/`。旧消息没有单独保存发送日期,因此其日期区段按对应会话文件的最后修改日近似归档。
-- 缓存统计取自上游 usage,不会根据提示词长度猜测。三协议统一口径:输入 = 非缓存输入 + 缓存创建 + 缓存命中;OpenAI 兼容接口通常只返回缓存命中,Anthropic 可返回缓存创建与命中,Gemini 通常只返回缓存命中。命中率只按返回了缓存字段的请求计算;完全不返回缓存字段的中转计入"缓存未知"。升级前已经保存的旧 usage 不含缓存字段,无法追溯恢复。
+- 缓存统计取自上游 usage,不会根据提示词长度猜测。各渠道统一口径:输入 = 非缓存输入 + 缓存创建 + 缓存命中;OpenAI 兼容接口通常只返回缓存命中,Anthropic 可返回缓存创建与命中,Gemini 通常只返回缓存命中。命中率只按返回了缓存字段的请求计算;完全不返回缓存字段的中转计入"缓存未知"。升级前已经保存的旧 usage 不含缓存字段,无法追溯恢复。
 - 各家第三方中转对参数支持不一(如 `reasoning_effort`),报错信息会原样透传到卡片和日志里。
 
 ## 许可证

@@ -330,35 +330,40 @@ class ProtocolCacheUsageTests(unittest.TestCase):
         })
 
     @mock.patch.object(rp_arena.requests, 'post')
-    def test_openai_stream_requests_and_parses_cache_usage(self, post):
+    def test_openai_responses_stream_requests_and_parses_usage(self, post):
         post.return_value = FakeResponse(events=[
-            {'choices': [{'delta': {'content': 'done'}}]},
+            {'type': 'response.output_text.delta', 'delta': 'done'},
             {
-                'choices': [],
-                'usage': {
-                    'prompt_tokens': 100,
-                    'completion_tokens': 20,
-                    'prompt_cache_hit_tokens': 40,
-                    'cache_write_tokens': 60,
+                'type': 'response.completed',
+                'response': {
+                    'usage': {
+                        'input_tokens': 100,
+                        'output_tokens': 20,
+                        'output_tokens_details': {'reasoning_tokens': 5},
+                    },
                 },
             },
         ])
 
         chunks = list(rp_arena.call_openai(
-            self.channel, 'model', {}, 'system',
+            self.channel, 'model', {'max_tokens': 128, 'openai_reasoning_effort': 'high'}, 'system',
             [{'role': 'user', 'content': 'hello'}], True,
         ))
 
         self.assertEqual(chunks[0], 'done')
-        # anthropic 式 cache_write 不含在 prompt_tokens 内，并入总输入
         self.assertEqual(chunks[-1]['usage'], {
-            'in': 160,
+            'in': 100,
             'out': 20,
-            'cache_creation': 60,
-            'cache_read': 40,
+            'think': 5,
         })
         payload = post.call_args.kwargs['json']
-        self.assertEqual(payload['stream_options'], {'include_usage': True})
+        self.assertEqual(post.call_args.args[0], 'https://example.invalid/v1/responses')
+        self.assertTrue(payload['stream'])
+        self.assertFalse(payload['store'])
+        self.assertEqual(payload['instructions'], 'system')
+        self.assertEqual(payload['max_output_tokens'], 128)
+        self.assertEqual(payload['reasoning'], {'effort': 'high'})
+        self.assertNotIn('stream_options', payload)
 
     def test_openai_relay_cache_creation_added_to_total_input(self):
         usage = rp_arena._openai_usage({
@@ -456,7 +461,7 @@ class ProtocolCacheUsageTests(unittest.TestCase):
         ])
 
         chunks = list(rp_arena.call_gemini(
-            self.channel, 'model', {}, 'system',
+            self.channel, 'model', {'gemini_api_mode': 'generate-content'}, 'system',
             [{'role': 'user', 'content': 'hello'}], True,
         ))
 
@@ -467,6 +472,102 @@ class ProtocolCacheUsageTests(unittest.TestCase):
             'think': 5,
             'cache_creation': 0,
             'cache_read': 50,
+        })
+
+    @mock.patch.object(rp_arena.requests, 'post')
+    def test_anthropic_adaptive_thinking_payload(self, post):
+        post.return_value = FakeResponse(payload={
+            'content': [{'type': 'text', 'text': 'done'}],
+            'usage': {'input_tokens': 10, 'output_tokens': 5},
+        })
+
+        chunks = list(rp_arena.call_anthropic(
+            self.channel, 'model', {
+                'max_tokens': 100,
+                'temperature': 0.7,
+                'anthropic_thinking': 'adaptive',
+                'anthropic_thinking_display': 'summarized',
+                'anthropic_effort': 'high',
+            }, 'system', [{'role': 'user', 'content': 'hello'}], False,
+        ))
+
+        self.assertEqual(chunks[0], 'done')
+        payload = post.call_args.kwargs['json']
+        self.assertEqual(payload['thinking'], {'type': 'adaptive', 'display': 'summarized'})
+        self.assertEqual(payload['output_config'], {'effort': 'high'})
+        self.assertNotIn('temperature', payload)
+
+    @mock.patch.object(rp_arena.requests, 'post')
+    def test_gemini_interactions_stream_payload_and_usage(self, post):
+        post.return_value = FakeResponse(events=[
+            {'event_type': 'step.delta', 'delta': {'type': 'text', 'text': 'done'}},
+            {'event_type': 'interaction.completed', 'interaction': {'usage': {
+                'input_tokens': 100,
+                'output_tokens': 20,
+                'thought_tokens': 5,
+            }}},
+        ])
+
+        chunks = list(rp_arena.call_gemini(
+            self.channel, 'model', {
+                'gemini_thinking_level': 'high',
+                'gemini_thinking_summaries': 'auto',
+            }, 'system', [{'role': 'user', 'content': 'hello'}], True,
+        ))
+
+        self.assertEqual(chunks[0], 'done')
+        self.assertEqual(chunks[-1]['usage'], {'in': 100, 'out': 20, 'think': 5})
+        self.assertEqual(post.call_args.args[0], 'https://example.invalid/v1/v1beta/interactions')
+        payload = post.call_args.kwargs['json']
+        self.assertTrue(payload['stream'])
+        self.assertFalse(payload['store'])
+        self.assertEqual(payload['generation_config'], {
+            'thinking_level': 'high',
+            'thinking_summaries': 'auto',
+        })
+
+    @mock.patch.object(rp_arena.requests, 'post')
+    def test_deepseek_thinking_omits_temperature(self, post):
+        post.return_value = FakeResponse(payload={
+            'choices': [{'message': {'content': 'done'}}],
+        })
+
+        chunks = list(rp_arena.call_deepseek(
+            self.channel, 'model', {
+                'temperature': 0.7,
+                'deepseek_thinking': 'enabled',
+                'deepseek_reasoning_effort': 'max',
+            }, 'system', [{'role': 'user', 'content': 'hello'}], False,
+        ))
+
+        self.assertEqual(chunks, ['done'])
+        payload = post.call_args.kwargs['json']
+        self.assertEqual(payload['thinking'], {'type': 'enabled'})
+        self.assertEqual(payload['reasoning_effort'], 'max')
+        self.assertNotIn('temperature', payload)
+
+    @mock.patch.object(rp_arena.requests, 'post')
+    def test_glm_reasoning_effort_payload(self, post):
+        post.return_value = FakeResponse(payload={
+            'choices': [{'message': {'content': 'done'}}],
+        })
+
+        list(rp_arena.call_glm(
+            self.channel, 'model', {
+                'temperature': 0.7,
+                'glm_thinking': 'enabled',
+                'glm_reasoning_effort': 'xhigh',
+            }, 'system', [{'role': 'user', 'content': 'hello'}], False,
+        ))
+
+        payload = post.call_args.kwargs['json']
+        self.assertEqual(payload['thinking'], {'type': 'enabled'})
+        self.assertEqual(payload['reasoning_effort'], 'xhigh')
+        self.assertEqual(payload['temperature'], 0.7)
+
+    def test_all_six_channel_callers_are_registered(self):
+        self.assertEqual(set(rp_arena.CALLERS), {
+            'openai', 'anthropic', 'gemini', 'deepseek', 'glm', 'openai-compatible',
         })
 
 

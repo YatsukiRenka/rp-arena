@@ -8,13 +8,15 @@
   浏览器打开 http://127.0.0.1:7860 ,右上角「设置」可视化配置渠道/提示词。
 
 渠道协议:
-  openai    → {base_url}/chat/completions            (base_url 填到 /v1)
-  anthropic → {base_url}/v1/messages                 (base_url 填域名根;可伪装 Claude Code)
-  gemini    → {base_url}/v1beta/models/{m}:generateContent / :streamGenerateContent
+  openai            → {base_url}/responses                         (官方 Responses API)
+  anthropic         → {base_url}/v1/messages                       (可选 Claude Code 伪装)
+  gemini            → {base_url}/v1beta/interactions               (可回退 GenerateContent)
+  deepseek / glm    → {base_url}/chat/completions                  (各自原生 thinking 字段)
+  openai-compatible → {base_url}/chat/completions                  (不发送厂商私有字段)
 
 流式:默认开启,卡片 ⚙ 可切换;/api/send 统一以 SSE 返回(非流式也走同一事件格式)。
-思维预算:off/low/medium/high/custom(tokens),按协议映射(openai=reasoning_effort,
-anthropic=thinking.budget_tokens,gemini=thinkingConfig.thinkingBudget)。
+推理设置按渠道独立保存：OpenAI reasoning、Anthropic adaptive/manual thinking、
+Gemini thinking level/budget、DeepSeek 与 GLM thinking/reasoning_effort。
 """
 import csv, datetime as dt, hashlib, io, json, os, re, shutil, subprocess, sys, time, threading, uuid
 import zipfile
@@ -100,7 +102,9 @@ USAGE_LOCK = threading.RLock()
 UPDATE_LOCK = threading.Lock()
 UPDATE_BUSY = False
 CC_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
-THINK_BUDGETS = {'low': 2048, 'medium': 8192, 'high': 16384}
+# 2.1.0-beta.3 以前所有协议共用这一组档位。保留它仅用于读取已经
+# 保存的旧会话；新会话参数由各厂商自己的字段表达，不能再互相映射。
+LEGACY_THINK_BUDGETS = {'low': 2048, 'medium': 8192, 'high': 16384}
 
 def load_cfg():
     with open(CFG_PATH, encoding='utf-8') as handle:
@@ -165,20 +169,24 @@ def build_system(prompt_cfg, messages):
             system = system.replace(pair[0], pair[1])
     return system
 
-# ---------- 参数与思维预算 ----------
+# ---------- 旧会话参数兼容 ----------
 
-def think_of(params):
-    """返回 (mode, budget) mode∈ None/'off'/'low'/'medium'/'high'/'custom'"""
+def legacy_thinking_of(params):
+    """读取旧版统一思维字段；新调用器只在没有专属字段时才使用它。"""
     mode = params.get('thinking_mode') or None
     if mode in (None, '', 'none'):
         return None, 0
     if mode == 'custom':
         return 'custom', int(params.get('thinking_budget') or 4096)
-    if mode in THINK_BUDGETS:
-        return mode, THINK_BUDGETS[mode]
+    if mode in LEGACY_THINK_BUDGETS:
+        return mode, LEGACY_THINK_BUDGETS[mode]
     return 'off', 0
 
-# ---------- 三协议调用(统一产出文本增量迭代器;末尾可产出 {'usage':...} 统计) ----------
+
+# Historical name kept for integrations importing the helper directly.
+think_of = legacy_thinking_of
+
+# ---------- 六类渠道调用(统一产出文本增量迭代器;末尾可产出 {'usage':...} 统计) ----------
 
 def _token_count(value):
     try:
@@ -273,16 +281,25 @@ def _gemini_usage(data):
     cache_creation = _usage_field(
         data, 'cacheCreationTokenCount', 'cacheWriteTokenCount',
         'cache_creation_token_count', 'cache_write_token_count',
+        'cache_creation_tokens', 'cache_write_tokens',
     )
-    prompt_tokens = _token_count(
-        data.get('promptTokenCount', data.get('prompt_token_count'))
+    prompt_tokens = _usage_field(
+        data, 'promptTokenCount', 'prompt_token_count',
+        'total_input_tokens', 'input_tokens',
     )
+    prompt_tokens = _token_count(prompt_tokens)
     if cache_creation:
         prompt_tokens += _token_count(cache_creation)
     return _usage(
         prompt_tokens,
-        data.get('candidatesTokenCount', data.get('candidates_token_count')),
-        data.get('thoughtsTokenCount', data.get('thoughts_token_count')),
+        _usage_field(
+            data, 'candidatesTokenCount', 'candidates_token_count',
+            'total_output_tokens', 'output_tokens',
+        ),
+        _usage_field(
+            data, 'thoughtsTokenCount', 'thoughts_token_count',
+            'total_thought_tokens', 'thought_tokens',
+        ),
         cache_creation,
         _usage_field(
             data, 'cachedContentTokenCount', 'cacheReadTokenCount',
@@ -304,18 +321,126 @@ def sse_lines(resp):
                 except json.JSONDecodeError:
                     pass
 
+OPENAI_REASONING_EFFORTS = {
+    'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
+}
+
+
+def _legacy_openai_effort(params):
+    """Map the retired shared setting when an existing session has no OpenAI field."""
+    mode, _ = legacy_thinking_of(params)
+    if mode == 'off':
+        return 'none'
+    if mode in OPENAI_REASONING_EFFORTS:
+        return mode
+    if mode == 'custom':
+        return 'high'
+    return None
+
+
+def _response_output_text(response):
+    text = response.get('output_text')
+    if isinstance(text, str):
+        return text
+    parts = []
+    for item in response.get('output') or []:
+        if not isinstance(item, dict):
+            continue
+        for content in item.get('content') or []:
+            if not isinstance(content, dict):
+                continue
+            if content.get('type') in ('output_text', 'text'):
+                value = content.get('text')
+                if isinstance(value, str):
+                    parts.append(value)
+    return ''.join(parts)
+
+
 def call_openai(ch, model, params, system, messages, stream):
+    """Official OpenAI Responses API, including GPT-5 reasoning controls."""
+    url = ch['base_url'].rstrip('/') + '/responses'
+    payload = {
+        'model': model,
+        'input': messages,
+        'store': False,
+    }
+    if system:
+        payload['instructions'] = system
+    if 'max_tokens' in params:
+        payload['max_output_tokens'] = params['max_tokens']
+
+    effort = params.get('openai_reasoning_effort')
+    if effort not in OPENAI_REASONING_EFFORTS:
+        effort = _legacy_openai_effort(params)
+    mode = params.get('openai_reasoning_mode')
+    reasoning = {}
+    if effort in OPENAI_REASONING_EFFORTS:
+        reasoning['effort'] = effort
+    if mode in ('standard', 'pro'):
+        reasoning['mode'] = mode
+    if reasoning:
+        payload['reasoning'] = reasoning
+
+    headers = {
+        'Authorization': f"Bearer {ch['api_key']}",
+        'Content-Type': 'application/json',
+    }
+    if stream:
+        payload['stream'] = True
+        r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+
+        def gen():
+            usage = None
+            for d in sse_lines(r):
+                event_type = d.get('type')
+                if event_type == 'response.output_text.delta':
+                    delta = d.get('delta')
+                    if isinstance(delta, dict):
+                        delta = delta.get('text')
+                    if isinstance(delta, str) and delta:
+                        yield delta
+                if event_type in ('response.completed', 'response.incomplete', 'response.failed'):
+                    response = d.get('response') or {}
+                    raw_usage = response.get('usage')
+                    if raw_usage:
+                        usage = _openai_usage(raw_usage)
+                        _debug_usage('openai', ch.get('id', ''), model, raw_usage, usage)
+                    if event_type == 'response.failed':
+                        error = response.get('error') or d.get('error') or {}
+                        message = error.get('message') if isinstance(error, dict) else str(error)
+                        raise RuntimeError(message or 'OpenAI Responses API request failed')
+            if usage:
+                yield {'usage': usage}
+
+        return gen()
+
+    r = requests.post(url, json=payload, headers=headers, timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+    response = r.json()
+    content = _response_output_text(response)
+    if not content and response.get('status') in ('failed', 'incomplete'):
+        error = response.get('error') or response.get('incomplete_details') or {}
+        message = error.get('message') if isinstance(error, dict) else str(error)
+        raise RuntimeError(message or f"OpenAI response status: {response.get('status')}")
+    out = [content]
+    raw_usage = response.get('usage')
+    if raw_usage:
+        usage = _openai_usage(raw_usage)
+        _debug_usage('openai', ch.get('id', ''), model, raw_usage, usage)
+        out.append({'usage': usage})
+    return iter(out)
+
+
+def call_openai_compatible(ch, model, params, system, messages, stream):
     url = ch['base_url'].rstrip('/') + '/chat/completions'
     payload = {'model': model, 'messages': [{'role': 'system', 'content': system}] + messages}
     if 'temperature' in params:
         payload['temperature'] = params['temperature']
     if 'max_tokens' in params:
         payload['max_tokens'] = params['max_tokens']
-    mode, _ = think_of(params)
-    if mode in THINK_BUDGETS or mode == 'custom':
-        payload['reasoning_effort'] = mode if mode in THINK_BUDGETS else 'medium'
-    elif mode == 'off':
-        payload['reasoning_effort'] = 'minimal'
     headers = {'Authorization': f"Bearer {ch['api_key']}", 'Content-Type': 'application/json'}
     if stream:
         payload['stream'] = True
@@ -356,7 +481,7 @@ def call_openai(ch, model, params, system, messages, stream):
     msg = j['choices'][0].get('message', {})
     content = msg.get('content') or ''
     if not content and msg.get('reasoning_content'):
-        raise RuntimeError('上游只返回了思维内容没有正文(content 为空),请调大 max_tokens 或降低思维预算')
+        raise RuntimeError('上游只返回了思维内容没有正文(content 为空),请调大 max_tokens 或降低推理强度')
     out = [content]
     u = j.get('usage')
     if u:
@@ -365,19 +490,159 @@ def call_openai(ch, model, params, system, messages, stream):
         out.append({'usage': usage})
     return iter(out)
 
+def _call_vendor_chat_completions(ch, model, params, system, messages, stream,
+                                  provider, thinking=None, reasoning_effort=None,
+                                  omit_temperature_when_thinking=False):
+    url = ch['base_url'].rstrip('/') + '/chat/completions'
+    payload = {
+        'model': model,
+        'messages': [{'role': 'system', 'content': system}] + messages,
+    }
+    if ('temperature' in params
+            and not (omit_temperature_when_thinking and thinking == 'enabled')):
+        payload['temperature'] = params['temperature']
+    if 'max_tokens' in params:
+        payload['max_tokens'] = params['max_tokens']
+    if thinking in ('enabled', 'disabled'):
+        payload['thinking'] = {'type': thinking}
+    if reasoning_effort:
+        payload['reasoning_effort'] = reasoning_effort
+
+    headers = {
+        'Authorization': f"Bearer {ch['api_key']}",
+        'Content-Type': 'application/json',
+    }
+    if stream:
+        payload['stream'] = True
+        payload['stream_options'] = {'include_usage': True}
+        r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if (r.status_code in (400, 422)
+                and any(key in r.text.lower() for key in ('stream_options', 'include_usage'))):
+            close = getattr(r, 'close', None)
+            if close:
+                close()
+            payload.pop('stream_options', None)
+            LOG.info('%s channel=%s does not support stream_options.include_usage, retrying',
+                     provider, ch.get('id', ''))
+            r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+
+        def gen():
+            usage = None
+            for d in sse_lines(r):
+                raw_usage = d.get('usage')
+                if raw_usage:
+                    usage = _openai_usage(raw_usage)
+                    _debug_usage(provider, ch.get('id', ''), model, raw_usage, usage)
+                try:
+                    delta = d['choices'][0]['delta'].get('content')
+                except (KeyError, IndexError):
+                    delta = None
+                if delta:
+                    yield delta
+            if usage:
+                yield {'usage': usage}
+
+        return gen()
+
+    r = requests.post(url, json=payload, headers=headers, timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+    response = r.json()
+    message = (response.get('choices') or [{}])[0].get('message') or {}
+    content = message.get('content') or ''
+    if not content and message.get('reasoning_content'):
+        raise RuntimeError('上游只返回了思考内容，没有正文；请调大 max_tokens 或降低推理强度')
+    out = [content]
+    raw_usage = response.get('usage')
+    if raw_usage:
+        usage = _openai_usage(raw_usage)
+        _debug_usage(provider, ch.get('id', ''), model, raw_usage, usage)
+        out.append({'usage': usage})
+    return iter(out)
+
+
+def _legacy_vendor_thinking(params):
+    mode, _ = legacy_thinking_of(params)
+    if mode == 'off':
+        return 'disabled'
+    if mode:
+        return 'enabled'
+    return None
+
+
+def call_deepseek(ch, model, params, system, messages, stream):
+    thinking = params.get('deepseek_thinking')
+    if thinking not in ('enabled', 'disabled'):
+        thinking = _legacy_vendor_thinking(params) or 'enabled'
+    effort = params.get('deepseek_reasoning_effort')
+    if effort not in ('high', 'max') or thinking == 'disabled':
+        effort = None
+    return _call_vendor_chat_completions(
+        ch, model, params, system, messages, stream,
+        'deepseek', thinking, effort, omit_temperature_when_thinking=True,
+    )
+
+
+def call_glm(ch, model, params, system, messages, stream):
+    thinking = params.get('glm_thinking')
+    if thinking not in ('enabled', 'disabled'):
+        thinking = _legacy_vendor_thinking(params)
+    effort = params.get('glm_reasoning_effort')
+    if effort not in OPENAI_REASONING_EFFORTS or thinking == 'disabled':
+        effort = None
+    return _call_vendor_chat_completions(
+        ch, model, params, system, messages, stream,
+        'glm', thinking, effort,
+    )
+
+
+ANTHROPIC_EFFORTS = {'low', 'medium', 'high', 'xhigh', 'max'}
+
+
+def _anthropic_thinking(params):
+    selected = params.get('anthropic_thinking')
+    if selected == 'adaptive':
+        thinking = {'type': 'adaptive'}
+        display = params.get('anthropic_thinking_display')
+        if display in ('summarized', 'omitted'):
+            thinking['display'] = display
+        return thinking, 0
+    if selected == 'disabled':
+        return {'type': 'disabled'}, 0
+    if selected == 'manual':
+        budget = _token_count(params.get('anthropic_thinking_budget')) or 4096
+        return {'type': 'enabled', 'budget_tokens': budget}, budget
+
+    # Existing cards used a shared, provider-agnostic thinking setting. Keep them
+    # working until the card is saved with one of the dedicated controls.
+    legacy_mode, legacy_budget = legacy_thinking_of(params)
+    if legacy_mode == 'off':
+        return {'type': 'disabled'}, 0
+    if legacy_mode:
+        budget = legacy_budget or 4096
+        return {'type': 'enabled', 'budget_tokens': budget}, budget
+    return None, 0
+
+
 def call_anthropic(ch, model, params, system, messages, stream):
     url = ch['base_url'].rstrip('/') + '/v1/messages'
-    mode, budget = think_of(params)
+    thinking, budget = _anthropic_thinking(params)
     max_tokens = int(params.get('max_tokens', 2000))
     payload = {'model': model, 'messages': messages, 'max_tokens': max_tokens}
     disguise = ch.get('cc_disguise', True)
     payload['system'] = ([{'type': 'text', 'text': CC_SYSTEM}, {'type': 'text', 'text': system}]
                          if disguise else system)
-    if mode in THINK_BUDGETS or mode == 'custom':
-        payload['thinking'] = {'type': 'enabled', 'budget_tokens': budget}
-        payload['max_tokens'] = max(max_tokens, budget + 2000)  # max_tokens 必须大于思维预算
-    elif 'temperature' in params:
-        payload['temperature'] = params['temperature']       # 开思维时不可设 temperature
+    if thinking:
+        payload['thinking'] = thinking
+        if thinking.get('type') == 'enabled':
+            payload['max_tokens'] = max(max_tokens, budget + 2000)
+    effort = params.get('anthropic_effort')
+    if effort in ANTHROPIC_EFFORTS:
+        payload['output_config'] = {'effort': effort}
+    if (not thinking or thinking.get('type') == 'disabled') and 'temperature' in params:
+        payload['temperature'] = params['temperature']
     key = ch['api_key']
     headers = {'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'}
     betas = []
@@ -431,7 +696,7 @@ def call_anthropic(ch, model, params, system, messages, stream):
         out.append({'usage': usage})
     return iter(out)
 
-def call_gemini(ch, model, params, system, messages, stream):
+def call_gemini_generate_content(ch, model, params, system, messages, stream):
     # 统一走 SSE 路由:官方两种形式都支持,部分中转只实现 alt=sse 这一条;
     # 非流式场景把流聚合成整段返回。
     url = ch['base_url'].rstrip('/') + f'/v1beta/models/{model}:streamGenerateContent?alt=sse'
@@ -442,11 +707,15 @@ def call_gemini(ch, model, params, system, messages, stream):
         gen_cfg['temperature'] = params['temperature']
     if 'max_tokens' in params:
         gen_cfg['maxOutputTokens'] = params['max_tokens']
-    mode, budget = think_of(params)
-    if mode == 'off':
-        gen_cfg['thinkingConfig'] = {'thinkingBudget': 0}
-    elif mode:
-        gen_cfg['thinkingConfig'] = {'thinkingBudget': budget}
+    budget = params.get('gemini_thinking_budget')
+    if budget is None:
+        legacy_mode, legacy_budget = legacy_thinking_of(params)
+        if legacy_mode == 'off':
+            budget = 0
+        elif legacy_mode:
+            budget = legacy_budget
+    if budget is not None:
+        gen_cfg['thinkingConfig'] = {'thinkingBudget': _token_count(budget)}
     payload = {'contents': contents, 'systemInstruction': {'parts': [{'text': system}]}}
     if gen_cfg:
         payload['generationConfig'] = gen_cfg
@@ -485,7 +754,137 @@ def call_gemini(ch, model, params, system, messages, stream):
         out.append(meta)
     return iter(out)
 
-CALLERS = {'openai': call_openai, 'anthropic': call_anthropic, 'gemini': call_gemini}
+def _gemini_interaction_usage(event):
+    candidates = [
+        event.get('usage'),
+        (event.get('metadata') or {}).get('total_usage'),
+        (event.get('interaction') or {}).get('usage'),
+        ((event.get('interaction') or {}).get('metadata') or {}).get('total_usage'),
+    ]
+    for usage in candidates:
+        if isinstance(usage, dict):
+            return usage
+    return None
+
+
+def _gemini_interaction_step_text(step):
+    parts = []
+    for content in step.get('content') or []:
+        if not isinstance(content, dict) or content.get('type') != 'text':
+            continue
+        text = content.get('text')
+        if isinstance(text, str):
+            parts.append(text)
+    return ''.join(parts)
+
+
+def call_gemini_interactions(ch, model, params, system, messages, stream):
+    """Official Gemini Interactions API, the current recommended Gemini surface."""
+    url = ch['base_url'].rstrip('/') + '/v1beta/interactions'
+    inputs = []
+    for message in messages:
+        role = 'model_output' if message.get('role') == 'assistant' else 'user_input'
+        inputs.append({
+            'type': role,
+            'content': [{'type': 'text', 'text': message.get('content', '')}],
+        })
+
+    generation_config = {}
+    if 'temperature' in params:
+        generation_config['temperature'] = params['temperature']
+    if 'max_tokens' in params:
+        generation_config['max_output_tokens'] = params['max_tokens']
+    thinking_level = params.get('gemini_thinking_level')
+    if thinking_level not in ('minimal', 'low', 'medium', 'high'):
+        legacy_mode, _ = legacy_thinking_of(params)
+        if legacy_mode in ('low', 'medium', 'high'):
+            thinking_level = legacy_mode
+        elif legacy_mode == 'off':
+            thinking_level = 'minimal'
+    if thinking_level in ('minimal', 'low', 'medium', 'high'):
+        generation_config['thinking_level'] = thinking_level
+    thinking_summaries = params.get('gemini_thinking_summaries')
+    if thinking_summaries in ('auto', 'none'):
+        generation_config['thinking_summaries'] = thinking_summaries
+
+    payload = {
+        'model': model,
+        'input': inputs,
+        'store': False,
+    }
+    if system:
+        payload['system_instruction'] = system
+    if generation_config:
+        payload['generation_config'] = generation_config
+    headers = {
+        'x-goog-api-key': ch['api_key'],
+        'Content-Type': 'application/json',
+    }
+
+    if stream:
+        payload['stream'] = True
+        r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+
+        def gen():
+            usage = None
+            for event in sse_lines(r):
+                raw_usage = _gemini_interaction_usage(event)
+                if raw_usage:
+                    usage = _gemini_usage(raw_usage)
+                    _debug_usage('gemini', ch.get('id', ''), model, raw_usage, usage)
+                if event.get('event_type') != 'step.delta':
+                    continue
+                delta = event.get('delta') or {}
+                if delta.get('type') == 'text' and isinstance(delta.get('text'), str):
+                    yield delta['text']
+            if usage:
+                yield {'usage': usage}
+
+        return gen()
+
+    r = requests.post(url, json=payload, headers=headers, timeout=600)
+    if r.status_code != 200:
+        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+    response = r.json()
+    steps = response.get('steps') or (response.get('interaction') or {}).get('steps') or []
+    content = ''.join(
+        _gemini_interaction_step_text(step)
+        for step in steps
+        if isinstance(step, dict) and step.get('type') == 'model_output'
+    )
+    out = [content]
+    raw_usage = _gemini_interaction_usage(response)
+    if raw_usage:
+        usage = _gemini_usage(raw_usage)
+        _debug_usage('gemini', ch.get('id', ''), model, raw_usage, usage)
+        out.append({'usage': usage})
+    return iter(out)
+
+
+def call_gemini(ch, model, params, system, messages, stream):
+    if params.get('gemini_api_mode') == 'generate-content':
+        return call_gemini_generate_content(ch, model, params, system, messages, stream)
+    return call_gemini_interactions(ch, model, params, system, messages, stream)
+
+
+CALLERS = {
+    'openai': call_openai,
+    'anthropic': call_anthropic,
+    'gemini': call_gemini,
+    'deepseek': call_deepseek,
+    'glm': call_glm,
+    'openai-compatible': call_openai_compatible,
+}
+
+
+def caller_for(channel):
+    channel_type = channel.get('type') or 'openai'
+    caller = CALLERS.get(channel_type)
+    if not caller:
+        raise ValueError(f'Unsupported channel type: {channel_type}')
+    return caller
 
 def _fetch_models(url, headers, shape):
     r = requests.get(url, timeout=30, headers=headers)
@@ -503,14 +902,16 @@ def list_models(ch):
     t = ch.get('type', 'openai')
     base, key = ch['base_url'].rstrip('/'), ch['api_key']
     bearer = {'Authorization': f'Bearer {key}'}
-    if t == 'openai':
+    if t in ('openai', 'deepseek', 'glm', 'openai-compatible'):
         tries = [('/models', bearer, 'openai')]
     elif t == 'anthropic':  # 官方认 x-api-key,中转普遍只认 Bearer,依次试
         tries = [('/v1/models', {'x-api-key': key, 'anthropic-version': '2023-06-01'}, 'openai'),
                  ('/v1/models', bearer, 'openai')]
-    else:  # gemini 原生路由,中转多半没实现,退回 OpenAI 风格
+    elif t == 'gemini':  # Gemini 原生路由，保留中转的 OpenAI 风格回退
         tries = [('/v1beta/models', {'x-goog-api-key': key}, 'gemini'),
                  ('/v1/models', bearer, 'openai')]
+    else:
+        return {'error': f'Unsupported channel type: {t}'}
     errs = []
     for path, headers, shape in tries:
         try:
@@ -1354,7 +1755,7 @@ def api_test_model():
     ch = by_id(cfg['channels'], d['channel'])
     t0 = time.time()
     try:
-        it = CALLERS[ch.get('type', 'openai')](ch, d['model'], {'max_tokens': 256},
+        it = caller_for(ch)(ch, d['model'], {'max_tokens': 256},
                                                'You are a test.', [{'role': 'user', 'content': 'ping,回复pong即可'}], False)
         text = strip_think(''.join(c for c in it if isinstance(c, str)))
         latency = round(time.time() - t0, 1)
@@ -1444,7 +1845,7 @@ def api_send():
             for attempt in range(3):
                 try:
                     acc = ''
-                    for chunk in CALLERS[ch.get('type', 'openai')](ch, s['model'], params, system, api_msgs, stream):
+                    for chunk in caller_for(ch)(ch, s['model'], params, system, api_msgs, stream):
                         if isinstance(chunk, dict):  # 调用器末尾透传的 usage 统计
                             usage = chunk.get('usage') or usage
                             continue
