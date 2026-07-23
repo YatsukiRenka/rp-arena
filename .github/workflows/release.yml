@@ -51,7 +51,7 @@ jobs:
           cp "release-assets/rp-arena-v$VERSION.zip" "release-assets/rp-arena-v$VERSION-python.zip"
           python updater.py --check-archive "release-assets/rp-arena-v$VERSION.zip" --version "$VERSION"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-release-assets
           path: release-assets/
@@ -106,7 +106,7 @@ jobs:
             throw '安装器输出文件缺失'
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-release-assets
           path: release-assets/
@@ -118,12 +118,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: python-release-assets
           path: release-assets
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows-release-assets
           path: release-assets
