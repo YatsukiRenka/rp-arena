@@ -1,12 +1,12 @@
 # RP Arena 开发文档
 
-面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0-beta.3。
+面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0-beta.7。
 
 ## 总体结构
 
-当前为 `rp_arena.py`（Flask 服务端）+ `frontend/`（Vue 3 + TypeScript）+ Vite 构建链 + `updater.py`（独立更新与回滚进程）。开发时 Vite 提供 HMR 并把相对 `/api/*` 代理给 Flask；生产与 Release 提交固定名的 `static/dist/app.js`、`static/dist/app.css`，仍由 Flask 直接提供并附带 `APP_VERSION` 查询参数。**Node.js 只用于开发和 CI，最终用户启动、内置更新和回滚仍只依赖 Python**；改 Vue/TS/CSS 源码后需重新构建生产产物，改 `rp_arena.py` 必须重启进程。
+当前为 `rp_arena.py`（Flask Core）+ `desktop_launcher.py`（Windows 启动/生命周期 Adapter）+ `frontend/`（Vue 3 + TypeScript）+ Vite 构建链 + `updater.py`（Python 启动版独立更新与回滚进程）。开发时 Vite 提供 HMR 并把相对 `/api/*` 代理给 Flask；生产与 Release 提交固定名的 `static/dist/app.js`、`static/dist/app.css`，仍由 Flask 直接提供并附带 `APP_VERSION` 查询参数。**Node.js 只用于开发和 CI；Windows EXE 不需要 Python，Python 启动版仍保留内置更新和回滚**；改 Vue/TS/CSS 源码后需重新构建生产产物，改 `rp_arena.py` 必须重启进程。
 
-运行期数据统一在 `data/`(全部 gitignore)。import 模块本身无落盘副作用;`__main__` 启动流程依次执行 `migrate_data_layout()`(把旧版顶层的 config.json/configs/state/usage/logs 整体搬入,新旧同存时不合并)、运行期目录创建与文件日志初始化:
+运行期数据统一在 `data/`(全部 gitignore)。源码/Python 启动版默认以项目根为可写目录，Windows portable 版默认以 EXE 同级目录为可写目录，Windows 安装版默认以 `%LOCALAPPDATA%\RP Arena` 为可写目录；三种方式都可在「通用」选择新的专用目录并迁移。打包资源始终只读。存储位置指针优先保存在程序目录，不可写时才退回默认 AppData；它不含密钥或会话。import 模块本身无落盘副作用;`initialize_runtime()` 启动流程依次执行存储根检查、`migrate_data_layout()`(把旧版顶层的 config.json/configs/state/usage/logs 整体搬入,新旧同存时不合并)、运行期目录创建与文件日志初始化:
 
 ```
 data/config.json          # 当前活动配置(= 当前方案),含密钥
@@ -23,6 +23,7 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 
 | 区块 | 要点 |
 |---|---|
+| 运行根目录 | `_runtime_roots()` 把只读 `RESOURCE_ROOT` 与可写 `HERE` 分开：源码版二者同为仓库根；EXE 安装版资源来自 PyInstaller bundle、数据在 `%LOCALAPPDATA%\\RP Arena`；portable 包通过同级 `portable.flag` 把数据留在解压目录。`_scoped_path` 先读用户素材再回退 bundle samples，`_writable_path` 只写可写根且继续拒绝受管程序文件。 |
 | strip_think | 剥离个别模型泄漏的 `<think>/<thinking>` 块(含未闭合) |
 | 配置读写 | `load_cfg/save_cfg`(CFG_LOCK 串行写);**活动配置所有写路径统一经 `_save_cfg_locked` 单调递增乐观并发 `rev`**:`GET /api/config` 返回 `rev`,`POST /api/config` 校验客户端 rev,过期返回 409(方案 save/new/load/rename 同样使旧 rev 失效);`by_id`(找不到抛 KeyError);`normalize_log_level/apply_log_level` 校正并热切换日志等级 |
 | build_system | System 拼装:base_prompt 文件 → 世界书注入 → `[用户自定义提示词]`+persona → extra_system(旧字段,兼容)→ replacements 依序整体替换。世界书:`match_type=3 且 key=".+"` 常驻每轮注入;其余按前缀拆 `@wb@` 关键词并扫描最近 scan_depth 条消息——`_or_` 任一关键词命中即注入,`_and_` 需全部关键词命中,无前缀视为单关键词 |
@@ -32,7 +33,7 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | list_models | 逐候选路由尝试:先协议原生,失败退 OpenAI 风格 `/v1/models`(Bearer);校验状态码、非 JSON 透出原文、写日志 |
 | 配置方案 | `profile` 字段=当前方案名;`snapshot()` 落快照;`s_path` 按 `state/<方案>/` 取会话文件;`migrate_flat_state` 启动时迁移旧平铺文件;/api/profiles 支持 save/new/load/del/rename(rename 连 state 目录一起迁) |
 | 用量账本 | 每次成功回复向 `usage/events.jsonl` 追加不含正文的事件(时间/方案/会话/渠道/模型/提示词/usage/耗时/估算);六渠道调用器统一口径:`in` = 非缓存输入+缓存创建+缓存命中(openai/gemini 遇中转附带 anthropic 式 cache_creation 时并入总输入)。`/api/usage` 返回 summary(请求数、输入、输出、缓存创建/命中、命中率=`cache_read/cache_known_input`,即只按返回缓存字段的请求计)与 `events` 逐条请求日志(新→旧,默认上限 500,`events_truncated` 报截断数);`POST /api/usage/reset` 清空账本并写 `usage/.reset.json` 标记,reconcile 补写只接受晚于重置时刻的记录;首次启动把旧 state 元数据幂等迁移,旧记录日期以 state 文件 mtime 近似;撤回/清除前先补写异常中断记录;方案重命名原子改写账本归属 |
-| 软件更新 | `/api/update/check` 仅在用户点击后读取 GitHub Release;默认读取最新正式版，用户在「关于」显式允许 Beta 后才读取正式/Beta 中版本最高的 Release，偏好保存在浏览器本地；版本比较遵循 SemVer，稳定版不会被带入 Beta；`/api/update/apply` 要求同源自定义标头并沿用已检查的通道,重新读取 Release、下载 ZIP、核对大小与 SHA256 后启动独立更新器并退出服务 |
+| 软件更新 | `/api/update/check` 仅在用户点击后读取 GitHub Release;默认读取最新正式版，用户在「关于」显式允许 Beta 后才读取正式/Beta 中版本最高的 Release，偏好保存在浏览器本地；版本比较遵循 SemVer，稳定版不会被带入 Beta。Python 启动版可由 `/api/update/apply` 下载源码 ZIP、核对大小/SHA256 后启动独立更新器；冻结 EXE 只显示 Release 链接，必须由新版 installer/portable 包升级，绝不能把源码 ZIP 应用到 EXE。 |
 | /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
 | 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
 
@@ -52,7 +53,22 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 - 主进程只负责重新读取最新 Release、下载和核对 GitHub 资产 SHA256;独立进程等待旧 PID 完全退出后才替换文件,避免 Windows 旧实例抢占端口。
 - 更新前备份旧/新清单涉及的全部现存路径;写入使用同目录临时文件加 `os.replace`;旧版受管但新版移除的文件也先备份再删除。
 - `requirements.txt` 内容变化时才运行 pip;新服务必须在限定时间内从 `/api/about` 返回目标版本,否则终止新服务、恢复备份并重启旧版本。**回滚只覆盖受管程序文件,不撤销已执行的 pip 安装**——依赖面刻意极小以压低该风险;引入可能不兼容的依赖变更前,需先设计环境级回滚。
-- Windows 使用独立可见控制台承载更新后的服务,方便继续用 `Ctrl+C` 停止;其他平台把独立更新过程的控制台输出写入 `.updates/updater-console.log`。
+- Python 启动版在 Windows 使用独立可见控制台承载更新后的服务，方便继续用 `Ctrl+C` 停止；其他平台把独立更新过程的控制台输出写入 `.updates/updater-console.log`。冻结 EXE 不调用该更新器，避免 `sys.executable + updater.py` 的源码假设失效。
+
+## Windows 桌面发行
+
+- `desktop_launcher.py` 是一个深 Module：其 Interface 是解析现有 CLI 参数、`initialize_runtime()`、启动 loopback Core、等待 `/api/about`、打开默认浏览器并提供“打开/退出”状态窗口；Vue 页面、SSE 与业务逻辑全部仍在 Core 内。再次双击会复用已有 RP Arena 实例，关闭状态窗口会停止本地服务。
+- `packaging/build_windows.py` 以 PyInstaller `onedir --windowed` 构建 `RP Arena.exe`，显式携带模板、静态生产产物、样例、配置模板与更新清单。不要改为 onefile：资源定位、portable 数据与安装器覆盖更新都依赖稳定的目录布局。
+- `packaging/windows_package.py` 从干净 onedir 目录生成 `windows-portable.zip`，写入 `portable.flag` 以选择同级数据目录，并拒绝把 `data/`/`.updates/` 打进包。`packaging/windows/rp-arena.iss` 生成每用户 Inno Setup 安装器；它默认把程序文件安装到 `%LOCALAPPDATA%\Programs\RP Arena`、数据放在 `%LOCALAPPDATA%\RP Arena`，用户随后可从通用设置迁移到 D 盘或任意专用目录。
+- `packaging/smoke_windows.py` 用 `--headless --no-browser` 启动冻结 EXE，轮询 `/api/about` 后清理临时 portable 数据；日常 Windows CI 与标签发布都必须运行它。
+
+## 可迁移本地数据目录
+
+storage_location.py 是这项能力的深 Module。它的 Interface 只有：解析当前资源/程序/数据根、准备一次 copy/switch 迁移、在下一次成功启动后清理旧副本；调用方不应自行拼接数据根或指针路径。其本地文件系统依赖可由临时目录替代测试。
+
+迁移的可搬内容固定为 data、assets、.updates 与历史 exports。新目录必须是绝对路径、可写且不会与当前根形成父子关系；同名内容已存在时拒绝合并。迁移先复制到目标暂存目录，写入位置指针并冻结当前进程的写请求；用户关闭后重新启动，Core 能读取新配置后才清理旧副本。自定义配置文件启动、活跃模型回复和软件更新期间拒绝迁移。位置指针不在更新清单中，Python 更新器与 Windows 安装器均不会覆盖它。
+
+通用设置通过专用的存储迁移端点而非普通配置保存端点调用此 Module。Windows 可调用原生文件夹选择器；其他运行环境可输入绝对路径。浏览器自己的目录选择权限不能代替服务端可写路径，不能把 File System Access handle 当作数据根。
 
 ## 前端目录与命令
 
@@ -89,11 +105,11 @@ tsconfig*.json             # 浏览器源码与 Vite 配置类型检查
 
 ## 发布流程(GitHub Actions 自动发布)
 
-1. 更新 `APP_VERSION`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。正式版使用 `X.Y.Z`，预发布使用 `X.Y.Z-beta.N`。
-2. 本地自查:`npm ci` + `npm run build` + `git diff --exit-code -- static/dist` + `python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z[-beta.N]`。
+1. 更新 `APP_VERSION`、`package.json`/`package-lock.json`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。正式版使用 `X.Y.Z`，预发布使用 `X.Y.Z-beta.N`。
+2. 本地自查:`npm ci` + `npm run build` + `git diff --exit-code -- static/dist` + `python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z[-beta.N]`。Windows 维护环境还应执行 `python -m pip install -r requirements.txt -r requirements-build.txt`、`python packaging/build_windows.py` 与 `python packaging/smoke_windows.py --exe "build/windows/dist/RP Arena/RP Arena.exe"`。
 3. 中文 commit → `git tag -a vX.Y.Z[-beta.N]` → `git push origin <发布分支> vX.Y.Z[-beta.N]`。
-4. 推送标签后 `.github/workflows/release.yml` 自动执行:安装 Node/Python 依赖 → TypeScript 检查与 Vite 生产构建（核对提交的 dist 可复现）→ Python 测试 → 校验 `APP_VERSION`/受管清单与标签一致 → `git archive` 打 zip(`.gitattributes` 用 export-ignore 把 `.github` 与自身排除出归档,保证归档与受管清单一致且天然无密钥)→ `--check-archive` 核对 → `.github/release_notes.py` 从 CHANGELOG 提取该版本段生成说明并匹配正式/Beta 更新通道 → 创建 Release 并上传资产；带连字符的版本自动标记为 GitHub prerelease。
-5. 发布后确认资产已生成 `sha256:` digest(内置更新器拒绝安装无摘要的资产);Action 失败时按日志修复,删除远端标签重打。
+4. 推送标签后 `.github/workflows/release.yml` 自动执行:Ubuntu 校验 Node/Python、生产构建、测试、受管清单、`git archive` 和源码 ZIP；Windows 构建并烟测 PyInstaller EXE，再生成 `windows-portable.zip` 和 Inno Setup installer；最后汇总 `rp-arena-vX.Y.Z.zip`（Python 内置更新专用）、`python.zip`、`windows-portable.zip`、`windows-installer.exe` 与 `SHA256SUMS.txt` 创建 Release。`.gitattributes` 用 export-ignore 把 `.github`、`packaging/` 和构建依赖排出源码更新 ZIP，保证它继续与受管清单一致且天然无密钥；带连字符的版本自动标记为 GitHub prerelease。
+5. 发布后确认所有资产已生成 GitHub `sha256:` digest（Python 内置更新器拒绝安装无摘要的 canonical ZIP），并在一台未安装 Python 的 Windows 虚拟机中验证安装器与 portable；Action 失败时按日志修复，删除远端标签重打。
 
 ## MCP 方向(暂不内置)
 

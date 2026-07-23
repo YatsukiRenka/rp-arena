@@ -35,6 +35,54 @@ class ParseCliArgsTests(unittest.TestCase):
         self.assertIsNone(ns.config)
         self.assertIsNone(ns.port)
 
+    def test_desktop_flags(self):
+        ns = rp_arena._parse_cli_args(['--no-browser', '--headless'])
+        self.assertTrue(ns.no_browser)
+        self.assertTrue(ns.headless)
+
+
+class RuntimeRootsTests(unittest.TestCase):
+    def test_source_mode_keeps_existing_project_layout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            module_file = Path(temporary) / 'rp_arena.py'
+            resource, writable, distribution = rp_arena._runtime_roots(
+                frozen=False, module_file=str(module_file))
+        self.assertEqual(resource, writable)
+        self.assertEqual(distribution, 'python')
+
+    def test_installed_exe_keeps_resources_and_user_data_separate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            executable = root / 'Programs' / 'RP Arena' / 'RP Arena.exe'
+            bundle = root / 'bundle'
+            resource, writable, distribution = rp_arena._runtime_roots(
+                frozen=True,
+                executable=str(executable),
+                module_file=str(root / 'rp_arena.py'),
+                resource_bundle=str(bundle),
+                environ={'LOCALAPPDATA': str(root / 'LocalAppData')},
+                portable=False,
+            )
+            self.assertEqual(resource, str(bundle.resolve()))
+            self.assertEqual(writable, str((root / 'LocalAppData' / 'RP Arena').resolve()))
+            self.assertEqual(distribution, 'windows-installed')
+
+    def test_portable_exe_keeps_data_beside_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            executable = root / 'RP Arena' / 'RP Arena.exe'
+            resource, writable, distribution = rp_arena._runtime_roots(
+                frozen=True,
+                executable=str(executable),
+                module_file=str(root / 'rp_arena.py'),
+                resource_bundle=str(root / 'bundle'),
+                environ={'LOCALAPPDATA': str(root / 'LocalAppData')},
+                portable=True,
+            )
+            self.assertEqual(resource, str((root / 'bundle').resolve()))
+            self.assertEqual(writable, str((root / 'RP Arena').resolve()))
+            self.assertEqual(distribution, 'windows-portable')
+
 
 class ScopedPathTests(unittest.TestCase):
     def test_inside_scope_ok(self):
@@ -51,6 +99,22 @@ class ScopedPathTests(unittest.TestCase):
     def test_empty_or_none_rejected(self):
         self.assertIsNone(rp_arena._scoped_path(''))
         self.assertIsNone(rp_arena._scoped_path(None))
+
+    def test_installed_user_path_falls_back_to_bundle_samples(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            user_root = root / 'user'
+            bundle_root = root / 'bundle'
+            sample = bundle_root / 'samples' / 'sample.md'
+            sample.parent.mkdir(parents=True)
+            sample.write_text('bundled', encoding='utf-8')
+            with mock.patch.object(rp_arena, 'HERE', str(user_root)), \
+                    mock.patch.object(rp_arena, 'RESOURCE_ROOT', str(bundle_root)):
+                self.assertEqual(rp_arena._scoped_path('samples/sample.md'), str(sample.resolve()))
+                self.assertEqual(
+                    rp_arena._writable_path('assets/custom.md')[0],
+                    str((user_root / 'assets' / 'custom.md').resolve()),
+                )
 
 
 class HttpGuardTests(unittest.TestCase):

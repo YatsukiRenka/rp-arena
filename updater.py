@@ -440,13 +440,14 @@ def apply_update(args: argparse.Namespace) -> int:
 def validate_manifest_tree(root: Path, expected_version: Optional[str]) -> None:
     manifest = read_manifest_file(root / MANIFEST_NAME, expected_version)
     result = subprocess.run(
-        ['git', '-C', str(root), 'ls-files', '--cached', '--others', '--exclude-standard'],
+        ['git', '-c', 'core.quotepath=false', '-C', str(root), 'ls-files', '-z',
+         '--cached', '--others', '--exclude-standard'],
         check=True,
         capture_output=True,
         text=True,
         encoding='utf-8',
     )
-    tracked = {line.strip().replace('\\', '/') for line in result.stdout.splitlines() if line.strip()}
+    tracked = {path.replace('\\', '/') for path in result.stdout.split('\0') if path}
     if tracked:
         # export-ignore 的文件(.gitattributes 声明)不进 git archive,也不进受管清单。
         # 必须用 -z:换行分隔在 Windows 上会被 text 模式翻译成 \r\n,路径带 \r 导致匹配失败

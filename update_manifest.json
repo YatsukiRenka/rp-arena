@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2.1.0-beta.4",
+  "version": "2.1.0-beta.7",
   "managed_files": [
     ".gitignore",
     "CHANGELOG.md",
@@ -8,6 +8,7 @@
     "LICENSE",
     "README.md",
     "config.example.json",
+    "desktop_launcher.py",
     "frontend/index.html",
     "frontend/src/App.vue",
     "frontend/src/api/client.ts",
@@ -33,6 +34,7 @@
     "frontend/src/main.ts",
     "frontend/src/stores/arena.ts",
     "frontend/src/types.ts",
+    "install-and-start.bat",
     "package-lock.json",
     "package.json",
     "requirements.txt",
@@ -45,10 +47,13 @@
     "static/css/tokens.css",
     "static/dist/app.css",
     "static/dist/app.js",
+    "storage_location.py",
     "templates/index.html",
     "tests/test_export.py",
     "tests/test_frontend.py",
     "tests/test_hardening.py",
+    "tests/test_storage_api.py",
+    "tests/test_storage_location.py",
     "tests/test_update_api.py",
     "tests/test_updater.py",
     "tests/test_usage.py",
@@ -57,6 +62,9 @@
     "tsconfig.node.json",
     "update_manifest.json",
     "updater.py",
-    "vite.config.ts"
+    "vite.config.ts",
+    "start-rp-arena.bat",
+    "启动 RP Arena.bat",
+    "安装依赖并启动.bat"
   ]
 }

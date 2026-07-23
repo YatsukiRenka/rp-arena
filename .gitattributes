@@ -6,3 +6,7 @@
 .gitattributes export-ignore
 # 审查/协作文档:入库可以,但不进 Release ZIP 与受管清单
 PROJECT_REVIEW.md export-ignore
+# EXE 构建和安装器仅供 CI/维护者使用；Python 启动包保留根目录的两个 .bat 文件即可。
+packaging export-ignore
+packaging/** export-ignore
+requirements-build.txt export-ignore

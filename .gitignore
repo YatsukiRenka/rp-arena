@@ -9,6 +9,10 @@ logs/
 assets/
 server.log
 .updates/
+.rp-arena-storage.json
+.rp-arena-storage.json.tmp-*
+.rp-arena-storage-migration-*.json
+.rp-arena-storage-migration-*.json.tmp-*
 node_modules/
 .vite/
 .chrome-cdp-profile/
@@ -18,3 +22,7 @@ node_modules/
 __pycache__/
 *.pyc
 .venv/
+
+# Windows EXE/安装器构建产物
+build/
+dist/

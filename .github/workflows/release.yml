@@ -1,7 +1,7 @@
 name: Release
 
-# 推送 vX.Y.Z 或 vX.Y.Z-beta.N 标签后自动:测试 → 版本/清单校验 → git archive 打包 →
-# 归档核对 → 从 CHANGELOG 提取版本段生成说明 → 创建对应的正式版或预发布 Release 并上传资产。
+# 推送 vX.Y.Z 或 vX.Y.Z-beta.N 标签后自动：
+# 1) 校验源码更新 ZIP；2) 在 Windows 构建 EXE portable/installer；3) 汇总全部资产创建 Release。
 on:
   push:
     tags: ['v*.*.*']
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -24,8 +24,8 @@ jobs:
           node-version: '22'
           cache: npm
 
-      - name: 安装依赖
-        run: python -m pip install flask requests
+      - name: 安装运行依赖
+        run: python -m pip install -r requirements.txt
 
       - name: 校验前端类型与生产构建
         run: |
@@ -43,14 +43,96 @@ jobs:
             || { echo "rp_arena.py 的 APP_VERSION 与标签 $GITHUB_REF_NAME 不一致"; exit 1; }
           python updater.py --validate-manifest --version "$VERSION"
 
-      - name: 打包并核对 Release ZIP
+      - name: 打包并核对 Python 更新与启动 ZIP
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          git archive --format=zip -o "rp-arena-v$VERSION.zip" "$GITHUB_REF_NAME"
-          python updater.py --check-archive "rp-arena-v$VERSION.zip" --version "$VERSION"
+          mkdir -p release-assets
+          git archive --format=zip -o "release-assets/rp-arena-v$VERSION.zip" "$GITHUB_REF_NAME"
+          cp "release-assets/rp-arena-v$VERSION.zip" "release-assets/rp-arena-v$VERSION-python.zip"
+          python updater.py --check-archive "release-assets/rp-arena-v$VERSION.zip" --version "$VERSION"
 
-      - name: 生成发布说明
-        run: python .github/release_notes.py "${GITHUB_REF_NAME#v}" > release_notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: 安装冻结构建依赖
+        shell: pwsh
+        run: python -m pip install -r requirements.txt -r requirements-build.txt
+
+      - name: 构建无需 Python 的 Windows EXE
+        shell: pwsh
+        run: python packaging/build_windows.py --distpath build/windows/dist --workpath build/windows/work --specpath build/windows/spec
+
+      - name: 启动冻结 EXE 烟测
+        shell: pwsh
+        run: |
+          python packaging/smoke_windows.py --exe "build/windows/dist/RP Arena/RP Arena.exe" --port 18760 --mode portable
+          python packaging/smoke_windows.py --exe "build/windows/dist/RP Arena/RP Arena.exe" --port 18761 --mode installed
+
+      - name: 创建 Windows portable ZIP
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          python packaging/windows_package.py portable --source "build/windows/dist/RP Arena" --output "release-assets/rp-arena-v$version-windows-portable.zip"
+
+      - name: 创建 Windows 安装器
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          choco install innosetup --no-progress -y
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw '找不到 Inno Setup ISCC.exe' }
+          $source = (Resolve-Path 'build/windows/dist/RP Arena').Path
+          $output = (Resolve-Path 'release-assets').Path
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$source" "/DOutputDir=$output" 'packaging/windows/rp-arena.iss'
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup 失败，退出码 $LASTEXITCODE" }
+          if (-not (Test-Path "release-assets/rp-arena-v$version-windows-installer.exe")) {
+            throw '安装器输出文件缺失'
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  release:
+    needs: [verify, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-release-assets
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+
+      - name: 生成 SHA256SUMS 与发布说明
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          python .github/release_notes.py "$VERSION" > release_notes.md
 
       - name: 创建 GitHub Release
         env:
@@ -61,5 +143,5 @@ jobs:
           if [[ "$VERSION" == *-* ]]; then
             release_args+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" "rp-arena-v$VERSION.zip" \
+          gh release create "$GITHUB_REF_NAME" release-assets/* \
             --title "v$VERSION" --notes-file release_notes.md "${release_args[@]}"
