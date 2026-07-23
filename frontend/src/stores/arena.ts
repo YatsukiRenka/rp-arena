@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {computed, reactive} from 'vue'
 
-import {getJson, postJson, streamSession} from '@/api/client'
+import {ApiError, getJson, postJson, streamSession} from '@/api/client'
 import type {
   ApiResult,
   ArenaConfig,
@@ -92,8 +92,20 @@ function flushDeferredRefresh(): void {
   window.setTimeout(() => void refresh(), 0)
 }
 
+async function postConfig(config: ArenaConfig): Promise<ApiResult> {
+  try {
+    const result = await postJson('/api/config', config) as ApiResult & {rev?: number}
+    if (typeof result.rev === 'number') config.rev = result.rev
+    return result
+  } catch (error) {
+    // 409 = 其他页面改过配置:后台拉取最新版本,错误信息提示用户重试
+    if (error instanceof ApiError && error.status === 409) refresh().catch(() => undefined)
+    throw error
+  }
+}
+
 async function saveConfig(): Promise<ApiResult> {
-  return postJson<ApiResult>('/api/config', requireConfig())
+  return postConfig(requireConfig())
 }
 
 async function profileAction(action: string, name: string, extra?: Record<string, unknown>): Promise<void> {
@@ -126,7 +138,7 @@ async function addSession(): Promise<void> {
   state.addCardPending = true
   config.sessions.push(session)
   try {
-    await postJson('/api/config', config)
+    await postConfig(config)
     state.sessions.push({...session, params: {...session.params}, messages: [], err: null})
   } catch (error) {
     config.sessions = config.sessions.filter(item => item.id !== session.id)
@@ -140,7 +152,7 @@ async function deleteSession(id: string): Promise<void> {
   if (state.activeSends.has(id)) throw new Error('请先停止当前生成，再删除会话')
   const config = requireConfig()
   config.sessions = config.sessions.filter(session => session.id !== id)
-  await postJson('/api/config', config)
+  await postConfig(config)
   await refresh()
 }
 
@@ -150,8 +162,9 @@ function channelModels(channelId: string): string[] {
 
 async function setSessionField(index: number, key: 'channel' | 'model' | 'prompt', value: string): Promise<void> {
   const config = requireConfig()
-  const configured = config.sessions[index]
   const live = state.sessions[index]
+  // 按 id 关联配置项:延迟刷新期间两份列表可能错位,不能同下标互指
+  const configured = live && config.sessions.find(session => session.id === live.id)
   if (!configured || !live) return
   configured[key] = value
   live[key] = value
@@ -159,7 +172,7 @@ async function setSessionField(index: number, key: 'channel' | 'model' | 'prompt
     const models = channelModels(value)
     if (models.length) configured.model = live.model = models[0]
   }
-  await postJson('/api/config', config)
+  await postConfig(config)
 }
 
 async function saveSessionParams(id: string, params: SessionParams): Promise<void> {
@@ -169,7 +182,7 @@ async function saveSessionParams(id: string, params: SessionParams): Promise<voi
   if (!configured) return
   configured.params = {...params}
   if (live) live.params = {...params}
-  await postJson('/api/config', config)
+  await postConfig(config)
 }
 
 function stopSend(id: string): void {
