@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import rp_arena
 
@@ -181,10 +182,21 @@ class ProfilePortabilityTests(unittest.TestCase):
                           'api_key': 'k', 'models': []}],
             'prompts': [], 'sessions': [],
         }
+        paths = {
+            'CFG_PATH': root / 'config.json',
+            'PROF_DIR': root / 'configs',
+            'STATE_DIR': root / 'state',
+            'USAGE_DIR': root / 'usage',
+            'USAGE_PATH': root / 'usage' / 'events.jsonl',
+            'USAGE_MIGRATION_PATH': root / 'usage' / '.state-migration-v1.json',
+            'USAGE_RESET_PATH': root / 'usage' / '.reset.json',
+        }
+        self.old = {name: getattr(rp_arena, name) for name in paths}
+        for name, path in paths.items():
+            setattr(rp_arena, name, str(path))
         (root / 'configs').mkdir()
-        self.old = {'CFG_PATH': rp_arena.CFG_PATH, 'PROF_DIR': rp_arena.PROF_DIR}
-        rp_arena.CFG_PATH = str(root / 'config.json')
-        rp_arena.PROF_DIR = str(root / 'configs')
+        (root / 'state').mkdir()
+        (root / 'usage').mkdir()
         (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
         self.client = rp_arena.app.test_client()
 
@@ -225,6 +237,129 @@ class ProfilePortabilityTests(unittest.TestCase):
             '/api/profiles', json={'action': 'import', 'name': 'x',
                                    'data': {'foo': 1}})
         self.assertFalse(response.get_json()['ok'])
+
+    def test_import_validates_structure_and_does_not_persist(self):
+        response = self.client.post(
+            '/api/profiles', json={'action': 'import', 'name': 'bad',
+                                   'data': {'channels': ['bad'],
+                                            'prompts': [], 'sessions': []}})
+        data = response.get_json()
+        self.assertFalse(data['ok'])
+        self.assertIn('方案文件无效', data['error'])
+        self.assertFalse(os.path.exists(rp_arena.prof_path('bad')))
+
+    def test_profile_actions_invalidate_stale_rev(self):
+        stale = self.client.get('/api/config').get_json()  # rev=0 的完整旧快照
+        actions = [
+            ('save', {'action': 'save', 'name': 'copy'}),
+            ('new', {'action': 'new', 'name': 'fresh'}),
+            ('load', {'action': 'load', 'name': 'copy'}),
+            ('rename-current', {'action': 'rename', 'name': 'copy2', 'old': 'copy'}),
+        ]
+        for label, payload in actions:
+            response = self.client.post('/api/profiles', json=payload)
+            self.assertTrue(response.get_json().get('ok'), msg=f'{label}: {response.get_json()}')
+            conflict = self.client.post('/api/config', json=stale)
+            self.assertEqual(conflict.status_code, 409, msg=label)
+
+
+class WorldbookTriggerTests(unittest.TestCase):
+    """世界书触发语义:常驻、_or_ 任一命中、_and_ 全部命中、scan_depth 窗口。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        worldbook = {'world_book': [
+            {'key': '.+', 'match_type': 3, 'value': 'ALWAYS'},
+            {'key': '_or_alpha@wb@beta', 'value': 'OR'},
+            {'key': '_and_alpha@wb@beta', 'value': 'AND'},
+            {'key': 'gamma', 'value': 'PLAIN'},
+        ]}
+        Path(self.temp.name, 'wb.json').write_text(
+            json.dumps(worldbook, ensure_ascii=False), encoding='utf-8')
+        patcher = mock.patch.object(rp_arena, 'HERE', os.path.realpath(self.temp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.temp.cleanup)
+        self.prompt = {'worldbook_file': 'wb.json', 'scan_depth': 2}
+
+    def build(self, *contents):
+        messages = [{'role': 'user', 'content': text} for text in contents]
+        return rp_arena.build_system(self.prompt, messages)
+
+    def test_or_triggers_on_any_keyword(self):
+        system = self.build('说到 alpha 了')
+        self.assertIn('ALWAYS', system)
+        self.assertIn('OR', system)
+        self.assertNotIn('AND', system)
+        self.assertNotIn('PLAIN', system)
+
+    def test_and_requires_all_keywords(self):
+        system = self.build('alpha 与 beta 同场')
+        self.assertIn('OR', system)
+        self.assertIn('AND', system)
+
+    def test_scan_depth_limits_window(self):
+        system = self.build('gamma 在这', '无关', '也无关')  # depth=2,gamma 已滑出窗口
+        self.assertIn('ALWAYS', system)
+        self.assertNotIn('PLAIN', system)
+
+
+class SendProfilePinningTests(unittest.TestCase):
+    """发送期间切换方案,回复必须仍写入发起时方案的历史(README 方案隔离承诺)。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        config = {
+            'profile': 'alpha', 'port': 7860, 'log_level': 'INFO',
+            'channels': [{'id': 'c', 'type': 'openai-compatible', 'base_url': 'u',
+                          'api_key': 'k', 'models': ['m']}],
+            'prompts': [{'id': 'p'}],
+            'sessions': [{'id': '1', 'channel': 'c', 'model': 'm',
+                          'prompt': 'p', 'params': {'stream': False}}],
+        }
+        paths = {
+            'CFG_PATH': root / 'config.json',
+            'PROF_DIR': root / 'configs',
+            'STATE_DIR': root / 'state',
+            'USAGE_DIR': root / 'usage',
+            'USAGE_PATH': root / 'usage' / 'events.jsonl',
+            'USAGE_MIGRATION_PATH': root / 'usage' / '.state-migration-v1.json',
+            'USAGE_RESET_PATH': root / 'usage' / '.reset.json',
+        }
+        self.old = {name: getattr(rp_arena, name) for name in paths}
+        for name, path in paths.items():
+            setattr(rp_arena, name, str(path))
+        for sub in ('configs', 'state', 'usage'):
+            (root / sub).mkdir()
+        (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+        self.root = root
+        self.client = rp_arena.app.test_client()
+
+    def tearDown(self):
+        for name, value in self.old.items():
+            setattr(rp_arena, name, value)
+        self.temp.cleanup()
+
+    def test_reply_lands_in_originating_profile(self):
+        def fake_caller(ch, model, params, system, messages, stream):
+            # 模拟流式期间用户切换方案:上游返回前活动方案变为 beta
+            cfg = rp_arena.load_cfg()
+            cfg['profile'] = 'beta'
+            rp_arena.save_cfg(cfg)
+            return iter(['pong'])
+
+        with mock.patch.dict(rp_arena.CALLERS, {'openai-compatible': fake_caller}):
+            response = self.client.post('/api/send', json={'id': '1', 'text': 'ping'})
+            body = response.get_data(as_text=True)
+        self.assertIn('"t": "done"', body)
+        alpha = self.root / 'state' / 'alpha' / '1.json'
+        beta = self.root / 'state' / 'beta' / '1.json'
+        self.assertTrue(alpha.exists(), '回复应写入发起时的 alpha 方案')
+        self.assertFalse(beta.exists(), '回复不得写入切换后的 beta 方案')
+        messages = json.loads(alpha.read_text(encoding='utf-8'))['messages']
+        self.assertEqual([m['role'] for m in messages], ['user', 'assistant'])
+        self.assertEqual(messages[1]['content'], 'pong')
 
 
 class ConfigApiTests(unittest.TestCase):

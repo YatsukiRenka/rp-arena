@@ -27,7 +27,7 @@ from flask import Flask, request, jsonify, Response, send_file, render_template
 import requests
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.1.0-beta.3'
+APP_VERSION = '2.1.0-beta.4'
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, 'data')   # 全部运行期数据集中在这里,顶层只留程序与文档
 
@@ -152,9 +152,28 @@ def load_cfg():
     with open(CFG_PATH, encoding='utf-8') as handle:
         return json.load(handle)
 
+def _config_rev(cfg):
+    try:
+        return int(cfg.get('rev') or 0)
+    except (TypeError, ValueError):
+        return 0
+
+def _save_cfg_locked(cfg):
+    """活动配置唯一落盘出口:基于磁盘当前值单调递增乐观并发 rev。
+
+    方案切换/另存/新建/重命名等所有写路径都必须经过这里,否则持旧 rev 的
+    标签页能在方案操作后静默覆盖活动配置。调用方需已持有 CFG_LOCK。
+    """
+    try:
+        current_rev = _config_rev(load_cfg())
+    except (OSError, json.JSONDecodeError):
+        current_rev = 0
+    cfg['rev'] = current_rev + 1
+    _atomic_write_json(CFG_PATH, cfg)
+
 def save_cfg(cfg):
     with CFG_LOCK:
-        _atomic_write_json(CFG_PATH, cfg)
+        _save_cfg_locked(cfg)
 
 def by_id(items, iid):
     for x in items:
@@ -201,11 +220,12 @@ def _scoped_path(rel):
     return target
 
 def entry_keys(entry):
+    """返回 (匹配模式, 关键词列表):`_or_` 任一命中,`_and_` 全部命中,无前缀视为单关键词。"""
     k = entry['key']
-    for p in ('_or_', '_and_'):
-        if k.startswith(p):
-            return k[len(p):].split('@wb@')
-    return [k]
+    for prefix, mode in (('_or_', 'or'), ('_and_', 'and')):
+        if k.startswith(prefix):
+            return mode, k[len(prefix):].split('@wb@')
+    return 'or', [k]
 
 def read_asset(path):
     if not path:
@@ -236,8 +256,11 @@ def build_system(prompt_cfg, messages):
                 continue
             if e.get('match_type') == 3 and e['key'] == '.+':
                 inject.append(e['value'])
-            elif any(kw in recent for kw in entry_keys(e)):
-                inject.append(e['value'])
+            else:
+                mode, keys = entry_keys(e)
+                matcher = all if mode == 'and' else any
+                if matcher(kw in recent for kw in keys):
+                    inject.append(e['value'])
         if inject:
             parts.append('[世界书注入条目]\n' + '\n\n'.join(inject))
     persona = prompt_cfg.get('persona') or read_asset(prompt_cfg.get('persona_file'))
@@ -1044,19 +1067,22 @@ def migrate_flat_state():
 
 # ---------- 会话状态(按方案分目录,方案间互不串台) ----------
 
-def s_path(sid):
-    d = os.path.join(STATE_DIR, cur_profile())
+def s_path(sid, profile=None):
+    """会话文件路径。跨越时间的操作(如流式发送)必须显式传入入口时的
+    profile,避免用户中途切换方案导致读写落到另一个方案的目录。"""
+    d = os.path.join(STATE_DIR, profile or cur_profile())
     os.makedirs(d, exist_ok=True)
     return os.path.join(d, f'{sid}.json')
 
-def load_state(sid):
-    if os.path.exists(s_path(sid)):
-        with open(s_path(sid), encoding='utf-8') as handle:
+def load_state(sid, profile=None):
+    path = s_path(sid, profile)
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as handle:
             return json.load(handle)
     return {'messages': []}
 
-def save_state(sid, st):
-    _atomic_write_json(s_path(sid), st)
+def save_state(sid, st, profile=None):
+    _atomic_write_json(s_path(sid, profile), st)
 
 def _usage_number(value):
     return _token_count(value)
@@ -1662,12 +1688,6 @@ def _json_body():
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else {}
 
-def _config_rev(cfg):
-    try:
-        return int(cfg.get('rev') or 0)
-    except (TypeError, ValueError):
-        return 0
-
 def _validate_config(cfg):
     """最小结构校验:挡住会推迟到发送时才炸的坏配置。
 
@@ -1725,8 +1745,7 @@ def api_config_set():
         if incoming_rev is not None and incoming_rev != current_rev:
             return jsonify({'ok': False,
                             'error': '配置已被其他页面修改,已重新加载,请重试'}), 409
-        cfg['rev'] = current_rev + 1
-        _atomic_write_json(CFG_PATH, cfg)  # save_cfg 会重复取锁,此处直接写
+        _save_cfg_locked(cfg)
     level = apply_log_level(cfg['log_level'])
     LOG.debug('config saved profile=%s channels=%d prompts=%d sessions=%d log_level=%s rev=%d',
               cur_profile(cfg), len(cfg['channels']), len(cfg['prompts']),
@@ -1887,6 +1906,9 @@ def api_profiles_act():
         data['profile'] = name
         for key in ('channels', 'prompts', 'sessions'):
             data.setdefault(key, [])
+        error = _validate_config(data)  # 与 /api/config 同一校验,坏方案在导入时报错而不是加载后炸
+        if error:
+            return jsonify({'ok': False, 'error': f'方案文件无效: {error}'})
         _atomic_write_json(prof_path(name), data)
         LOG.info(f'profile import {name}')
         return jsonify({'ok': True})
@@ -2027,9 +2049,10 @@ def api_file_put():
 @app.get('/api/sessions')
 def api_sessions():
     cfg = load_cfg()
+    profile = cur_profile(cfg)
     out = []
     for s in cfg['sessions']:
-        st = load_state(s['id'])
+        st = load_state(s['id'], profile)
         out.append({**s, 'messages': st['messages']})
     return jsonify(out)
 
@@ -2055,6 +2078,7 @@ def api_send():
                         mimetype='text/event-stream')
     params = s.get('params', {})
     stream = params.get('stream', True)
+    profile = cur_profile(cfg)   # 固定到发起时的方案:流式期间切换方案不得改写别的方案历史
 
     def generate():
         if not text:
@@ -2064,8 +2088,8 @@ def api_send():
         with lock:
             t0 = time.time()
             LOG.info(f"send sid={sid} ch={s['channel']} model={s['model']} prompt={s['prompt']} "
-                     f"stream={stream} in={len(text)}ch")
-            st = load_state(sid)
+                     f"stream={stream} in={len(text)}ch profile={profile}")
+            st = load_state(sid, profile)
             msgs = st['messages'] + [{'role': 'user', 'content': text}]
             try:
                 system = build_system(pr, msgs)
@@ -2117,7 +2141,7 @@ def api_send():
                 LOG.exception('usage ledger append failed sid=%s', sid)
             final_message = {'role': 'assistant', 'content': acc, 'meta': meta}
             st['messages'] = msgs + [final_message]
-            save_state(sid, st)
+            save_state(sid, st, profile)
             LOG.info(f'send sid={sid} done {round(time.time() - t0, 1)}s out={len(acc)}ch usage={usage}')
             yield ev({'t': 'done', 'message': final_message})
 
@@ -2130,13 +2154,14 @@ def api_undo():
     if not sid:
         return jsonify({'ok': False, 'error': '缺少会话 id'}), 400
     ensure_usage_ledger(reconcile=True)
+    profile = cur_profile()
     with LOCKS.setdefault(sid, threading.Lock()):
-        st = load_state(sid)
+        st = load_state(sid, profile)
         while st['messages'] and st['messages'][-1]['role'] == 'assistant':
             st['messages'].pop()
         if st['messages']:
             st['messages'].pop()
-        save_state(sid, st)
+        save_state(sid, st, profile)
     return jsonify({'ok': True})
 
 @app.post('/api/reset')
@@ -2145,8 +2170,9 @@ def api_reset():
     if not sid:
         return jsonify({'ok': False, 'error': '缺少会话 id'}), 400
     ensure_usage_ledger(reconcile=True)
+    profile = cur_profile()
     with LOCKS.setdefault(sid, threading.Lock()):
-        save_state(sid, {'messages': []})
+        save_state(sid, {'messages': []}, profile)
     return jsonify({'ok': True})
 
 def build_review_export(cfg):
@@ -2165,9 +2191,10 @@ def build_review_export(cfg):
         return str(value or '').replace('|', r'\|').replace('\r', '').replace('\n', '<br>')
 
     # 同一渠道、同一模型视为一个提示词对照组;每个候选保留完整多轮上下文。
+    profile = cur_profile(cfg)
     groups = {}
     for s in cfg['sessions']:
-        st = load_state(s['id'])
+        st = load_state(s['id'], profile)
         messages = st.get('messages', [])
         item = {
             'session': s,
@@ -2316,5 +2343,12 @@ if __name__ == '__main__':
     ensure_usage_ledger(reconcile=True)
     host = RUNTIME_HOST or '127.0.0.1'
     port = RUNTIME_PORT if RUNTIME_PORT is not None else int(cfg.get('port', 7860))
+    try:
+        _loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        _loopback = host == 'localhost'
+    if not _loopback:
+        print('警告:正在监听非回环地址。本服务没有鉴权,同网段任何客户端都能读取配置'
+              '(含 API 密钥)并使用你的渠道;请确认网络可信,或改回默认 127.0.0.1。')
     print(f'RP Arena v{APP_VERSION}  http://{host}:{port}  config={CFG_PATH}')
     app.run(host=host, port=port, threaded=True)

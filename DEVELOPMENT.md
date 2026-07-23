@@ -6,7 +6,7 @@
 
 当前为 `rp_arena.py`（Flask 服务端）+ `frontend/`（Vue 3 + TypeScript）+ Vite 构建链 + `updater.py`（独立更新与回滚进程）。开发时 Vite 提供 HMR 并把相对 `/api/*` 代理给 Flask；生产与 Release 提交固定名的 `static/dist/app.js`、`static/dist/app.css`，仍由 Flask 直接提供并附带 `APP_VERSION` 查询参数。**Node.js 只用于开发和 CI，最终用户启动、内置更新和回滚仍只依赖 Python**；改 Vue/TS/CSS 源码后需重新构建生产产物，改 `rp_arena.py` 必须重启进程。
 
-运行期数据统一在 `data/`(全部 gitignore;`migrate_data_layout()` 在模块导入时把旧版顶层的 config.json/configs/state/usage/logs 整体搬入,新旧同存时不合并):
+运行期数据统一在 `data/`(全部 gitignore)。import 模块本身无落盘副作用;`__main__` 启动流程依次执行 `migrate_data_layout()`(把旧版顶层的 config.json/configs/state/usage/logs 整体搬入,新旧同存时不合并)、运行期目录创建与文件日志初始化:
 
 ```
 data/config.json          # 当前活动配置(= 当前方案),含密钥
@@ -24,8 +24,8 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | 区块 | 要点 |
 |---|---|
 | strip_think | 剥离个别模型泄漏的 `<think>/<thinking>` 块(含未闭合) |
-| 配置读写 | `load_cfg/save_cfg`(CFG_LOCK 串行写)、`by_id`(找不到抛 KeyError);`normalize_log_level/apply_log_level` 校正并热切换应用文件日志与 Werkzeug 请求日志等级 |
-| build_system | System 拼装:base_prompt 文件 → 世界书注入 → `[用户自定义提示词]`+persona → extra_system(旧字段,兼容)→ replacements 依序整体替换。世界书:`match_type=3 且 key=".+"` 常驻每轮注入;其余按 `_or_`/`_and_` 前缀拆 `@wb@` 关键词,扫描最近 scan_depth 条消息命中注入 |
+| 配置读写 | `load_cfg/save_cfg`(CFG_LOCK 串行写);**活动配置所有写路径统一经 `_save_cfg_locked` 单调递增乐观并发 `rev`**:`GET /api/config` 返回 `rev`,`POST /api/config` 校验客户端 rev,过期返回 409(方案 save/new/load/rename 同样使旧 rev 失效);`by_id`(找不到抛 KeyError);`normalize_log_level/apply_log_level` 校正并热切换日志等级 |
+| build_system | System 拼装:base_prompt 文件 → 世界书注入 → `[用户自定义提示词]`+persona → extra_system(旧字段,兼容)→ replacements 依序整体替换。世界书:`match_type=3 且 key=".+"` 常驻每轮注入;其余按前缀拆 `@wb@` 关键词并扫描最近 scan_depth 条消息——`_or_` 任一关键词命中即注入,`_and_` 需全部关键词命中,无前缀视为单关键词 |
 | 推理设置兼容 | `legacy_thinking_of` 仅在旧会话尚无渠道专属字段时迁移旧版统一思维预算；新卡片按渠道保存 OpenAI reasoning、Anthropic thinking/effort、Gemini thinking、DeepSeek/GLM thinking 与 reasoning effort，OpenAI 兼容渠道不发送厂商私有推理字段 |
 | 六渠道调用器 | **统一契约:返回文本增量迭代器,末尾可额外 yield `{'usage':{in,out,think,cache_creation,cache_read}}` 统计 dict**(消费方按 isinstance(dict) 分流)。OpenAI=`/responses`；Anthropic=`/v1/messages`；Gemini 默认=`/v1beta/interactions`（可选 `streamGenerateContent?alt=sse` 兼容模式）；DeepSeek/GLM=`/chat/completions` 并使用各自的思考字段；OpenAI 兼容=`/chat/completions`，流式请求 `stream_options.include_usage` 不受支持时自动降级重试 |
 | anthropic 细节 | `cc_disguise`(默认开):claude-cli UA + x-app + claude-code beta + system 首块 Claude Code 身份句;key 为 `sk-ant-oat` 前缀 → Bearer + oauth beta;模型名含 `[1m]` 或渠道 `ctx1m[模型]` 为真 → 追加 `context-1m-2025-08-07` beta;开思维时 max_tokens 抬到预算之上且不传 temperature |
@@ -51,7 +51,7 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 - `update_manifest.json` 是 Release 的完整受管文件白名单;ZIP 中所有文件必须登记,且清单明确拒绝配置、会话、用量账本、导出、日志、自定义素材、虚拟环境和 Git 元数据路径。
 - 主进程只负责重新读取最新 Release、下载和核对 GitHub 资产 SHA256;独立进程等待旧 PID 完全退出后才替换文件,避免 Windows 旧实例抢占端口。
 - 更新前备份旧/新清单涉及的全部现存路径;写入使用同目录临时文件加 `os.replace`;旧版受管但新版移除的文件也先备份再删除。
-- `requirements.txt` 内容变化时才运行 pip;新服务必须在限定时间内从 `/api/about` 返回目标版本,否则终止新服务、恢复备份并重启旧版本。
+- `requirements.txt` 内容变化时才运行 pip;新服务必须在限定时间内从 `/api/about` 返回目标版本,否则终止新服务、恢复备份并重启旧版本。**回滚只覆盖受管程序文件,不撤销已执行的 pip 安装**——依赖面刻意极小以压低该风险;引入可能不兼容的依赖变更前,需先设计环境级回滚。
 - Windows 使用独立可见控制台承载更新后的服务,方便继续用 `Ctrl+C` 停止;其他平台把独立更新过程的控制台输出写入 `.updates/updater-console.log`。
 
 ## 前端目录与命令

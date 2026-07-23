@@ -181,7 +181,7 @@ class UpdateApiTests(unittest.TestCase):
                 mock.patch.object(rp_arena, 'load_state', return_value={'messages': []}), \
                 mock.patch.object(rp_arena, 'build_system', return_value='system'), \
                 mock.patch.object(rp_arena, 'save_state',
-                                  side_effect=lambda sid, state: saved.append((sid, state))), \
+                                  side_effect=lambda sid, state, profile=None: saved.append((sid, state))), \
                 mock.patch.object(rp_arena, 'record_usage') as record_usage, \
                 mock.patch.dict(rp_arena.CALLERS, {'openai': caller}):
             response = self.client.post('/api/send', json={'id': '1', 'text': '你好'})
