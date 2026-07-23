@@ -1,7 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export type ChannelType = 'openai' | 'anthropic' | 'gemini'
+export type ChannelType =
+  | 'openai'
+  | 'anthropic'
+  | 'gemini'
+  | 'deepseek'
+  | 'glm'
+  | 'openai-compatible'
 export type ThinkingMode = 'off' | 'low' | 'medium' | 'high' | 'custom'
+export type OpenAIReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type OpenAIReasoningMode = 'standard' | 'pro'
+export type AnthropicThinking = 'adaptive' | 'disabled' | 'manual'
+export type AnthropicThinkingDisplay = 'summarized' | 'omitted'
+export type AnthropicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type GeminiApiMode = 'interactions' | 'generate-content'
+export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high'
+export type GeminiThinkingSummaries = 'auto' | 'none'
+export type ThinkingToggle = 'enabled' | 'disabled'
+export type DeepSeekReasoningEffort = 'high' | 'max'
+export type GlmReasoningEffort = OpenAIReasoningEffort
 export type SettingsTab = 'ge' | 'ch' | 'pr' | 'us' | 'ab'
 
 export interface Usage {
@@ -30,6 +47,21 @@ export interface SessionParams {
   temperature?: number
   max_tokens?: number
   stream?: boolean
+  openai_reasoning_effort?: OpenAIReasoningEffort
+  openai_reasoning_mode?: OpenAIReasoningMode
+  anthropic_thinking?: AnthropicThinking
+  anthropic_thinking_display?: AnthropicThinkingDisplay
+  anthropic_effort?: AnthropicEffort
+  anthropic_thinking_budget?: number
+  gemini_api_mode?: GeminiApiMode
+  gemini_thinking_level?: GeminiThinkingLevel
+  gemini_thinking_summaries?: GeminiThinkingSummaries
+  gemini_thinking_budget?: number
+  deepseek_thinking?: ThinkingToggle
+  deepseek_reasoning_effort?: DeepSeekReasoningEffort
+  glm_thinking?: ThinkingToggle
+  glm_reasoning_effort?: GlmReasoningEffort
+  // Read-only compatibility for cards created before per-provider settings.
   thinking_mode?: ThinkingMode
   thinking_budget?: number
 }

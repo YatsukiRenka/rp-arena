@@ -1,6 +1,6 @@
 # RP Arena 开发文档
 
-面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0-beta.2。
+面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0-beta.3。
 
 ## 总体结构
 
@@ -26,12 +26,12 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | strip_think | 剥离个别模型泄漏的 `<think>/<thinking>` 块(含未闭合) |
 | 配置读写 | `load_cfg/save_cfg`(CFG_LOCK 串行写)、`by_id`(找不到抛 KeyError);`normalize_log_level/apply_log_level` 校正并热切换应用文件日志与 Werkzeug 请求日志等级 |
 | build_system | System 拼装:base_prompt 文件 → 世界书注入 → `[用户自定义提示词]`+persona → extra_system(旧字段,兼容)→ replacements 依序整体替换。世界书:`match_type=3 且 key=".+"` 常驻每轮注入;其余按 `_or_`/`_and_` 前缀拆 `@wb@` 关键词,扫描最近 scan_depth 条消息命中注入 |
-| think_of | 思维预算档位:off/low(2048)/medium(8192)/high(16384)/custom |
-| 三协议调用器 | **统一契约:返回文本增量迭代器,末尾可额外 yield `{'usage':{in,out,think,cache_creation,cache_read}}` 统计 dict**(消费方按 isinstance(dict) 分流)。openai=`/chat/completions`,流式主动请求 `stream_options.include_usage`,不支持该参数的旧中转自动降级重试;anthropic=`/v1/messages`;gemini=统一走 `streamGenerateContent?alt=sse`(官方兼容、部分中转只有这条路由),非流式在内部聚合 |
+| 推理设置兼容 | `legacy_thinking_of` 仅在旧会话尚无渠道专属字段时迁移旧版统一思维预算；新卡片按渠道保存 OpenAI reasoning、Anthropic thinking/effort、Gemini thinking、DeepSeek/GLM thinking 与 reasoning effort，OpenAI 兼容渠道不发送厂商私有推理字段 |
+| 六渠道调用器 | **统一契约:返回文本增量迭代器,末尾可额外 yield `{'usage':{in,out,think,cache_creation,cache_read}}` 统计 dict**(消费方按 isinstance(dict) 分流)。OpenAI=`/responses`；Anthropic=`/v1/messages`；Gemini 默认=`/v1beta/interactions`（可选 `streamGenerateContent?alt=sse` 兼容模式）；DeepSeek/GLM=`/chat/completions` 并使用各自的思考字段；OpenAI 兼容=`/chat/completions`，流式请求 `stream_options.include_usage` 不受支持时自动降级重试 |
 | anthropic 细节 | `cc_disguise`(默认开):claude-cli UA + x-app + claude-code beta + system 首块 Claude Code 身份句;key 为 `sk-ant-oat` 前缀 → Bearer + oauth beta;模型名含 `[1m]` 或渠道 `ctx1m[模型]` 为真 → 追加 `context-1m-2025-08-07` beta;开思维时 max_tokens 抬到预算之上且不传 temperature |
 | list_models | 逐候选路由尝试:先协议原生,失败退 OpenAI 风格 `/v1/models`(Bearer);校验状态码、非 JSON 透出原文、写日志 |
 | 配置方案 | `profile` 字段=当前方案名;`snapshot()` 落快照;`s_path` 按 `state/<方案>/` 取会话文件;`migrate_flat_state` 启动时迁移旧平铺文件;/api/profiles 支持 save/new/load/del/rename(rename 连 state 目录一起迁) |
-| 用量账本 | 每次成功回复向 `usage/events.jsonl` 追加不含正文的事件(时间/方案/会话/渠道/模型/提示词/usage/耗时/估算);usage 三协议统一口径:`in` = 非缓存输入+缓存创建+缓存命中(openai/gemini 遇中转附带 anthropic 式 cache_creation 时并入总输入)。`/api/usage` 返回 summary(请求数、输入、输出、缓存创建/命中、命中率=`cache_read/cache_known_input`,即只按返回缓存字段的请求计)与 `events` 逐条请求日志(新→旧,默认上限 500,`events_truncated` 报截断数);`POST /api/usage/reset` 清空账本并写 `usage/.reset.json` 标记,reconcile 补写只接受晚于重置时刻的记录;首次启动把旧 state 元数据幂等迁移,旧记录日期以 state 文件 mtime 近似;撤回/清除前先补写异常中断记录;方案重命名原子改写账本归属 |
+| 用量账本 | 每次成功回复向 `usage/events.jsonl` 追加不含正文的事件(时间/方案/会话/渠道/模型/提示词/usage/耗时/估算);六渠道调用器统一口径:`in` = 非缓存输入+缓存创建+缓存命中(openai/gemini 遇中转附带 anthropic 式 cache_creation 时并入总输入)。`/api/usage` 返回 summary(请求数、输入、输出、缓存创建/命中、命中率=`cache_read/cache_known_input`,即只按返回缓存字段的请求计)与 `events` 逐条请求日志(新→旧,默认上限 500,`events_truncated` 报截断数);`POST /api/usage/reset` 清空账本并写 `usage/.reset.json` 标记,reconcile 补写只接受晚于重置时刻的记录;首次启动把旧 state 元数据幂等迁移,旧记录日期以 state 文件 mtime 近似;撤回/清除前先补写异常中断记录;方案重命名原子改写账本归属 |
 | 软件更新 | `/api/update/check` 仅在用户点击后读取 GitHub Release;默认读取最新正式版，用户在「关于」显式允许 Beta 后才读取正式/Beta 中版本最高的 Release，偏好保存在浏览器本地；版本比较遵循 SemVer，稳定版不会被带入 Beta；`/api/update/apply` 要求同源自定义标头并沿用已检查的通道,重新读取 Release、下载 ZIP、核对大小与 SHA256 后启动独立更新器并退出服务 |
 | /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
 | 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |

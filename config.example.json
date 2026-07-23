@@ -9,7 +9,7 @@
   {
    "id": "openai_compat",
    "name": "OpenAI兼容中转",
-   "type": "openai",
+   "type": "openai-compatible",
    "base_url": "https://your-endpoint.example.com/v1",
    "api_key": "sk-YOUR-KEY",
    "models": [
