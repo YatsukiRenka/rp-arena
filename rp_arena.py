@@ -4,7 +4,8 @@
 """RP Arena —— 多模型角色扮演并行测试台
 
   pip install flask requests
-  python rp_arena.py [config.json]   # 缺省用 data/config.json,运行期数据集中在 data/
+  python rp_arena.py [config.json] [--port N] [--host H]   # 缺省 data/config.json:7860
+  隔离测试实例:python rp_arena.py --config data/config.test.json --port 7861
   浏览器打开 http://127.0.0.1:7860 ,右上角「设置」可视化配置渠道/提示词。
 
 渠道协议:
@@ -18,7 +19,7 @@
 推理设置按渠道独立保存：OpenAI reasoning、Anthropic adaptive/manual thinking、
 Gemini thinking level/budget、DeepSeek 与 GLM thinking/reasoning_effort。
 """
-import csv, datetime as dt, hashlib, io, json, os, re, shutil, subprocess, sys, time, threading, uuid
+import argparse, csv, datetime as dt, hashlib, io, ipaddress, json, os, re, shutil, subprocess, sys, time, threading, uuid
 import zipfile
 import logging
 from logging.handlers import RotatingFileHandler
@@ -42,7 +43,10 @@ def migrate_data_layout(root=None, data_dir=None):
             shutil.move(old, new)
 
 migrate_data_layout()
-CFG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(DATA_DIR, 'config.json')
+_cli_config = next((a for a in sys.argv[1:] if not a.startswith('-')), None)
+CFG_PATH = _cli_config or os.path.join(DATA_DIR, 'config.json')
+RUNTIME_HOST = None   # __main__ 下由 CLI 覆盖;供 spawn_updater 更新重启时原样回放
+RUNTIME_PORT = None
 STATE_DIR = os.path.join(DATA_DIR, 'state')
 LOG_DIR = os.path.join(DATA_DIR, 'logs')
 PROF_DIR = os.path.join(DATA_DIR, 'configs')   # 命名的整套配置方案(游戏卡)快照
@@ -106,14 +110,27 @@ CC_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
 # 保存的旧会话；新会话参数由各厂商自己的字段表达，不能再互相映射。
 LEGACY_THINK_BUDGETS = {'low': 2048, 'medium': 8192, 'high': 16384}
 
+def _atomic_write_json(path, data, indent=1):
+    """原子落盘:先写临时文件并 fsync,再 os.replace,避免崩溃/并发留下半截文件。"""
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    temporary = f'{path}.tmp-{os.getpid()}'
+    try:
+        with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=indent)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
 def load_cfg():
     with open(CFG_PATH, encoding='utf-8') as handle:
         return json.load(handle)
 
 def save_cfg(cfg):
     with CFG_LOCK:
-        with open(CFG_PATH, 'w', encoding='utf-8') as handle:
-            json.dump(cfg, handle, ensure_ascii=False, indent=1)
+        _atomic_write_json(CFG_PATH, cfg)
 
 def by_id(items, iid):
     for x in items:
@@ -123,6 +140,27 @@ def by_id(items, iid):
 
 app = Flask(__name__)
 LOCKS = {}
+_LOOPBACK_HOST_NAMES = {'localhost', ''}
+
+def _host_only(raw):
+    """从 Host 头取出主机名,兼容 IPv6 字面量的方括号写法。"""
+    raw = raw or ''
+    if raw.startswith('['):
+        end = raw.find(']')
+        return raw[1:end] if end != -1 else raw[1:]
+    return raw.rsplit(':', 1)[0] if ':' in raw else raw
+
+@app.before_request
+def _guard_host_header():
+    """反 DNS 重绑定:只接受回环名或 IP 字面量的 Host,拒绝任意外部域名指向本机。"""
+    host = _host_only(request.host)
+    if host in _LOOPBACK_HOST_NAMES:
+        return None
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return jsonify({'ok': False, 'error': 'Host 头不被允许'}), 403
+    return None
 
 # ---------- 提示词组装 ----------
 
@@ -136,7 +174,8 @@ def entry_keys(entry):
 def read_asset(path):
     if not path:
         return ''
-    return open(os.path.join(HERE, path), encoding='utf-8').read()
+    with open(os.path.join(HERE, path), encoding='utf-8') as handle:
+        return handle.read()
 
 def build_system(prompt_cfg, messages):
     parts = []
@@ -145,7 +184,8 @@ def build_system(prompt_cfg, messages):
         parts.append(base)
     wb_file = prompt_cfg.get('worldbook_file')
     if wb_file:
-        wb = json.load(open(os.path.join(HERE, wb_file), encoding='utf-8'))['world_book']
+        with open(os.path.join(HERE, wb_file), encoding='utf-8') as handle:
+            wb = json.load(handle)['world_book']
         depth = int(prompt_cfg.get('scan_depth', 10))
         recent = ' '.join(m['content'] for m in messages[-depth:])
         inject = []
@@ -356,6 +396,15 @@ def _response_output_text(response):
     return ''.join(parts)
 
 
+class UpstreamHTTPError(RuntimeError):
+    """上游返回非 200;携带状态码,便于对永久性错误(4xx)跳过重试。"""
+    def __init__(self, status, text=''):
+        super().__init__(f'HTTP {status}: {str(text)[:300]}')
+        self.status = int(status)
+
+def _raise_http(response):
+    raise UpstreamHTTPError(response.status_code, response.text)
+
 def call_openai(ch, model, params, system, messages, stream):
     """Official OpenAI Responses API, including GPT-5 reasoning controls."""
     url = ch['base_url'].rstrip('/') + '/responses'
@@ -389,7 +438,7 @@ def call_openai(ch, model, params, system, messages, stream):
         payload['stream'] = True
         r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
         if r.status_code != 200:
-            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+            _raise_http(r)
 
         def gen():
             usage = None
@@ -418,7 +467,7 @@ def call_openai(ch, model, params, system, messages, stream):
 
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
-        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        _raise_http(r)
     response = r.json()
     content = _response_output_text(response)
     if not content and response.get('status') in ('failed', 'incomplete'):
@@ -457,7 +506,7 @@ def call_openai_compatible(ch, model, params, system, messages, stream):
                      ch.get('id', ''))
             r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
         if r.status_code != 200:
-            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+            _raise_http(r)
         def gen():
             usage = None
             for d in sse_lines(r):
@@ -476,7 +525,7 @@ def call_openai_compatible(ch, model, params, system, messages, stream):
         return gen()
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
-        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        _raise_http(r)
     j = r.json()
     msg = j['choices'][0].get('message', {})
     content = msg.get('content') or ''
@@ -526,7 +575,7 @@ def _call_vendor_chat_completions(ch, model, params, system, messages, stream,
                      provider, ch.get('id', ''))
             r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
         if r.status_code != 200:
-            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+            _raise_http(r)
 
         def gen():
             usage = None
@@ -548,7 +597,7 @@ def _call_vendor_chat_completions(ch, model, params, system, messages, stream,
 
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
-        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        _raise_http(r)
     response = r.json()
     message = (response.get('choices') or [{}])[0].get('message') or {}
     content = message.get('content') or ''
@@ -664,7 +713,7 @@ def call_anthropic(ch, model, params, system, messages, stream):
         payload['stream'] = True
         r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
         if r.status_code != 200:
-            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+            _raise_http(r)
         def gen():
             usage_parts = {}
             for d in sse_lines(r):
@@ -685,7 +734,7 @@ def call_anthropic(ch, model, params, system, messages, stream):
         return gen()
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
-        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        _raise_http(r)
     j = r.json()
     blocks = j.get('content', [])
     out = ['\n'.join(b.get('text', '') for b in blocks if b.get('type') == 'text')]
@@ -722,7 +771,7 @@ def call_gemini_generate_content(ch, model, params, system, messages, stream):
     headers = {'x-goog-api-key': ch['api_key'], 'Content-Type': 'application/json'}
     r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
     if r.status_code != 200:
-        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        _raise_http(r)
     def g():
         usage_parts = {}
         for d in sse_lines(r):
@@ -825,7 +874,7 @@ def call_gemini_interactions(ch, model, params, system, messages, stream):
         payload['stream'] = True
         r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
         if r.status_code != 200:
-            raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+            _raise_http(r)
 
         def gen():
             usage = None
@@ -846,7 +895,7 @@ def call_gemini_interactions(ch, model, params, system, messages, stream):
 
     r = requests.post(url, json=payload, headers=headers, timeout=600)
     if r.status_code != 200:
-        raise RuntimeError(f'HTTP {r.status_code}: {r.text[:300]}')
+        _raise_http(r)
     response = r.json()
     steps = response.get('steps') or (response.get('interaction') or {}).get('steps') or []
     content = ''.join(
@@ -939,8 +988,7 @@ def prof_path(name):
 
 def snapshot(cfg):
     """把当前配置落盘为其所属方案的快照。"""
-    with open(prof_path(cur_profile(cfg)), 'w', encoding='utf-8') as handle:
-        json.dump(cfg, handle, ensure_ascii=False, indent=1)
+    _atomic_write_json(prof_path(cur_profile(cfg)), cfg)
 
 def migrate_flat_state():
     """旧版平铺在 state/ 下的会话文件,迁入当前方案子目录。"""
@@ -965,8 +1013,7 @@ def load_state(sid):
     return {'messages': []}
 
 def save_state(sid, st):
-    with open(s_path(sid), 'w', encoding='utf-8') as handle:
-        json.dump(st, handle, ensure_ascii=False, indent=1)
+    _atomic_write_json(s_path(sid), st)
 
 def _usage_number(value):
     return _token_count(value)
@@ -1515,9 +1562,13 @@ def download_update(info):
 
 def spawn_updater(archive_path, info):
     cfg = load_cfg()
-    server_args = list(sys.argv[1:])
-    if server_args and not os.path.isabs(server_args[0]):
-        server_args[0] = os.path.abspath(server_args[0])
+    port = RUNTIME_PORT if RUNTIME_PORT is not None else int(cfg.get('port', 7860))
+    # 按解析后的绝对路径与运行期覆盖重建启动参数,保证更新重启后回到同一隔离实例
+    server_args = ['--config', os.path.abspath(CFG_PATH)]
+    if RUNTIME_PORT is not None:
+        server_args += ['--port', str(RUNTIME_PORT)]
+    if RUNTIME_HOST:
+        server_args += ['--host', RUNTIME_HOST]
     command = [
         sys.executable,
         os.path.join(HERE, 'updater.py'),
@@ -1525,7 +1576,7 @@ def spawn_updater(archive_path, info):
         '--archive', archive_path,
         '--version', info['latest_version'],
         '--parent-pid', str(os.getpid()),
-        '--port', str(int(cfg.get('port', 7860))),
+        '--port', str(port),
         '--server-args-json', json.dumps(server_args, ensure_ascii=False),
     ]
     env = dict(os.environ)
@@ -1561,6 +1612,10 @@ def _exit_for_update():
     os._exit(0)
 
 # ---------- API ----------
+
+def _json_body():
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
 
 @app.get('/api/config')
 def api_config_get():
@@ -1676,7 +1731,7 @@ def api_profiles():
 
 @app.post('/api/profiles')
 def api_profiles_act():
-    d = request.get_json()
+    d = _json_body()
     act, name = d.get('action'), safe_name(d.get('name'))
     cfg = load_cfg()
     cur = cur_profile(cfg)
@@ -1703,7 +1758,8 @@ def api_profiles_act():
         if not os.path.exists(p):
             return jsonify({'ok': False, 'error': f'方案 {name} 不存在'})
         snapshot(cfg)  # 切走前自动保存当前方案
-        new = json.load(open(p, encoding='utf-8'))
+        with open(p, encoding='utf-8') as handle:
+            new = json.load(handle)
         new['profile'] = name
         new['log_level'] = normalize_log_level(new.get('log_level'))
         save_cfg(new)
@@ -1726,9 +1782,13 @@ def api_profiles_act():
             return jsonify({'ok': True})
         if name == cur or os.path.exists(prof_path(name)):
             return jsonify({'ok': False, 'error': f'方案 {name} 已存在'})
-        pc = json.load(open(prof_path(old), encoding='utf-8')) if os.path.exists(prof_path(old)) else dict(cfg)
+        if os.path.exists(prof_path(old)):
+            with open(prof_path(old), encoding='utf-8') as handle:
+                pc = json.load(handle)
+        else:
+            pc = dict(cfg)
         pc['profile'] = name
-        json.dump(pc, open(prof_path(name), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        _atomic_write_json(prof_path(name), pc)
         if os.path.exists(prof_path(old)):
             os.remove(prof_path(old))
         sd_old, sd_new = os.path.join(STATE_DIR, old), os.path.join(STATE_DIR, name)
@@ -1744,33 +1804,45 @@ def api_profiles_act():
 
 @app.get('/api/models')
 def api_models():
+    channel = request.args.get('channel')
+    if not channel:
+        return jsonify({'error': '缺少 channel 参数'}), 400
     cfg = load_cfg()
-    ch = by_id(cfg['channels'], request.args['channel'])
+    try:
+        ch = by_id(cfg['channels'], channel)
+    except KeyError:
+        return jsonify({'error': f'渠道 {channel} 不存在'}), 404
     return jsonify(list_models(ch))
 
 @app.post('/api/test_model')
 def api_test_model():
-    d = request.get_json()
+    d = _json_body()
+    channel, model = d.get('channel'), d.get('model')
+    if not channel or not model:
+        return jsonify({'ok': False, 'error': '缺少 channel 或 model'}), 400
     cfg = load_cfg()
-    ch = by_id(cfg['channels'], d['channel'])
+    try:
+        ch = by_id(cfg['channels'], channel)
+    except KeyError:
+        return jsonify({'ok': False, 'error': f'渠道 {channel} 不存在'}), 404
     t0 = time.time()
     try:
-        it = caller_for(ch)(ch, d['model'], {'max_tokens': 256},
+        it = caller_for(ch)(ch, model, {'max_tokens': 256},
                                                'You are a test.', [{'role': 'user', 'content': 'ping,回复pong即可'}], False)
         text = strip_think(''.join(c for c in it if isinstance(c, str)))
         latency = round(time.time() - t0, 1)
-        LOG.info(f"test_model ch={d['channel']} model={d['model']} ok={bool(text)} {latency}s reply={text[:60]!r}")
+        LOG.info(f"test_model ch={channel} model={model} ok={bool(text)} {latency}s reply={text[:60]!r}")
         if not text:
             return jsonify({'ok': False, 'error': f'空回复({latency}s,token 可能全被思考消耗)'})
         return jsonify({'ok': True, 'latency': latency, 'reply': text[:60]})
     except Exception as e:
-        LOG.warning(f"test_model ch={d['channel']} model={d['model']} err={str(e)[:300]}")
+        LOG.warning(f"test_model ch={channel} model={model} err={str(e)[:300]}")
         return jsonify({'ok': False, 'error': str(e)[:300]})
 
 @app.post('/api/preview')
 def api_preview():
     """预览提示词档案拼装结果。接收未保存的档案对象;sample 模拟最近消息用于世界书触发。"""
-    d = request.get_json()
+    d = _json_body()
     pr = d.get('prompt', {})
     sample = d.get('sample', '')
     msgs = [{'role': 'user', 'content': sample}] if sample else []
@@ -1780,23 +1852,40 @@ def api_preview():
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)[:300]})
 
+def _scoped_path(rel):
+    """把用户提供的相对路径限制在程序目录内;越界或非法返回 None。
+
+    用分隔符边界而非裸 startswith,避免 rp-arena 与同前缀兄弟目录 rp-arena-x 混淆。
+    """
+    if not isinstance(rel, str) or not rel:
+        return None
+    target = os.path.realpath(os.path.join(HERE, rel))
+    if target != HERE and not target.startswith(HERE + os.sep):
+        return None
+    return target
+
 @app.get('/api/file')
 def api_file_get():
-    p = os.path.realpath(os.path.join(HERE, request.args['path']))
-    if not p.startswith(HERE):
-        return jsonify({'ok': False, 'error': 'path out of scope'})
+    p = _scoped_path(request.args.get('path'))
+    if not p:
+        return jsonify({'ok': False, 'error': 'path out of scope'}), 400
     if not os.path.exists(p):
         return jsonify({'ok': True, 'content': ''})
-    return jsonify({'ok': True, 'content': open(p, encoding='utf-8').read()})
+    with open(p, encoding='utf-8') as handle:
+        return jsonify({'ok': True, 'content': handle.read()})
 
 @app.post('/api/file')
 def api_file_put():
-    d = request.get_json()
-    p = os.path.realpath(os.path.join(HERE, d['path']))
-    if not p.startswith(HERE):
-        return jsonify({'ok': False, 'error': 'path out of scope'})
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    open(p, 'w', encoding='utf-8').write(d['content'])
+    d = _json_body()
+    p = _scoped_path(d.get('path'))
+    if not p:
+        return jsonify({'ok': False, 'error': 'path out of scope'}), 400
+    content = d.get('content')
+    if not isinstance(content, str):
+        return jsonify({'ok': False, 'error': 'content 必须是字符串'}), 400
+    os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
+    with open(p, 'w', encoding='utf-8') as handle:
+        handle.write(content)
     return jsonify({'ok': True})
 
 @app.get('/api/sessions')
@@ -1810,8 +1899,11 @@ def api_sessions():
 
 @app.post('/api/send')
 def api_send():
-    d = request.get_json()
-    sid, text = d['id'], d['text'].strip()
+    d = _json_body()
+    sid = d.get('id')
+    text = str(d.get('text') or '').strip()
+    if not sid:
+        return jsonify({'ok': False, 'error': '缺少会话 id'}), 400
 
     def ev(obj):
         return 'data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n'
@@ -1858,6 +1950,11 @@ def api_send():
                 except Exception as e:
                     err = str(e)[:300]
                     LOG.warning(f'send sid={sid} attempt={attempt + 1} err={err}')
+                    # 认证/请求类永久错误(4xx,除限流/超时)重试无意义,直接失败
+                    permanent = (isinstance(e, UpstreamHTTPError)
+                                 and 400 <= e.status < 500 and e.status not in (408, 425, 429))
+                    if permanent or attempt == 2:
+                        break
                     yield ev({'t': 'retry', 'n': attempt + 1, 'error': err})
                     time.sleep(3 * (attempt + 1))
             acc = strip_think(acc)
@@ -1884,20 +1981,27 @@ def api_send():
 
 @app.post('/api/undo')
 def api_undo():
+    sid = _json_body().get('id')
+    if not sid:
+        return jsonify({'ok': False, 'error': '缺少会话 id'}), 400
     ensure_usage_ledger(reconcile=True)
-    sid = request.get_json()['id']
-    st = load_state(sid)
-    while st['messages'] and st['messages'][-1]['role'] == 'assistant':
-        st['messages'].pop()
-    if st['messages']:
-        st['messages'].pop()
-    save_state(sid, st)
+    with LOCKS.setdefault(sid, threading.Lock()):
+        st = load_state(sid)
+        while st['messages'] and st['messages'][-1]['role'] == 'assistant':
+            st['messages'].pop()
+        if st['messages']:
+            st['messages'].pop()
+        save_state(sid, st)
     return jsonify({'ok': True})
 
 @app.post('/api/reset')
 def api_reset():
+    sid = _json_body().get('id')
+    if not sid:
+        return jsonify({'ok': False, 'error': '缺少会话 id'}), 400
     ensure_usage_ledger(reconcile=True)
-    save_state(request.get_json()['id'], {'messages': []})
+    with LOCKS.setdefault(sid, threading.Lock()):
+        save_state(sid, {'messages': []})
     return jsonify({'ok': True})
 
 def build_review_export(cfg):
@@ -2032,7 +2136,27 @@ def api_export():
 def index():
     return render_template('index.html', app_version=APP_VERSION)
 
+def _parse_cli_args(argv):
+    p = argparse.ArgumentParser(prog='rp_arena.py',
+                                description='RP Arena —— 多模型角色扮演并行测试台')
+    p.add_argument('config', nargs='?', default=None,
+                   help='配置文件路径(缺省 data/config.json)')
+    p.add_argument('--config', dest='config_opt', default=None,
+                   help='配置文件路径,等价于位置参数')
+    p.add_argument('--port', type=int, default=None,
+                   help='监听端口,覆盖配置中的 port(默认 7860)')
+    p.add_argument('--host', default=None,
+                   help='监听地址(默认 127.0.0.1)')
+    ns = p.parse_args(argv)
+    ns.config = ns.config or ns.config_opt
+    return ns
+
 if __name__ == '__main__':
+    _args = _parse_cli_args(sys.argv[1:])
+    if _args.config:
+        CFG_PATH = _args.config if os.path.isabs(_args.config) else os.path.abspath(_args.config)
+    RUNTIME_HOST = _args.host
+    RUNTIME_PORT = _args.port
     if not os.path.exists(CFG_PATH):
         example = os.path.join(HERE, 'config.example.json')
         if os.path.exists(example):
@@ -2042,4 +2166,7 @@ if __name__ == '__main__':
     cfg['log_level'] = apply_log_level(cfg.get('log_level'))
     migrate_flat_state()
     ensure_usage_ledger(reconcile=True)
-    app.run(host='127.0.0.1', port=int(cfg.get('port', 7860)), threaded=True)
+    host = RUNTIME_HOST or '127.0.0.1'
+    port = RUNTIME_PORT if RUNTIME_PORT is not None else int(cfg.get('port', 7860))
+    print(f'RP Arena v{APP_VERSION}  http://{host}:{port}  config={CFG_PATH}')
+    app.run(host=host, port=port, threaded=True)

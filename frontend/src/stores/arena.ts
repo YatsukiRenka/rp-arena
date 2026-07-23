@@ -198,7 +198,8 @@ async function send(id: string, rawContent: string): Promise<boolean> {
       if (event.t === 'd') state.streams[id].text += event.text
       else if (event.t === 'retry') {
         retries.push(`重试${event.n}: ${event.error}`)
-        state.streams[id].text += `\n[重试${event.n}: ${event.error}]\n`
+        // 覆盖失败尝试的残留输出,避免与重试后的完整回复叠加显示
+        state.streams[id].text = `[重试${event.n}: ${event.error}]\n`
       } else if (event.t === 'e') fatal = event.error
       else if (event.t === 'done') {
         doneOk = true
