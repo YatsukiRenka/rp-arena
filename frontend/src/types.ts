@@ -106,6 +106,8 @@ export interface ArenaConfig {
   profile?: string
   log_level?: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR' | string
   ui?: {columns?: number; card_height?: number}
+  // 乐观并发版本号:保存时回传,过期写会被服务端以 409 拒绝
+  rev?: number
   channels: Channel[]
   prompts: PromptProfile[]
   sessions: SessionConfig[]

@@ -37,8 +37,7 @@ async function exportProfile(): Promise<void> {
   const name = selectedProfile.value
   if (!name) return
   try {
-    if (name === profiles.value?.current) await postJson('/api/profiles', {action: 'save', name})
-    const response = await getJson<ApiResult & {content?: string}>('/api/file?path=' + encodeURIComponent(`configs/${name}.json`))
+    const response = await getJson<ApiResult & {content?: string}>('/api/profiles/export?name=' + encodeURIComponent(name))
     if (!response.content) throw new Error(response.error || '快照为空')
     downloadText(response.content, `${name}.rparena.json`)
   } catch (error) { notify(`导出失败: ${error}`, 'error') }
@@ -57,8 +56,7 @@ async function importProfile(event: Event): Promise<void> {
     const name = safeProfileName(asked)
     if (name === profiles.value?.current) throw new Error('不能覆盖当前使用中的方案，请换个名字')
     if (profiles.value?.list.includes(name) && !await confirmAction(`方案「${name}」已存在，覆盖其配置？`, {title: '覆盖已有方案', confirmLabel: '覆盖', tone: 'danger'})) return
-    data.profile = name
-    await postJson('/api/file', {path: `configs/${name}.json`, content: JSON.stringify(data, null, 1)})
+    await postJson('/api/profiles', {action: 'import', name, data})
     await arena.reloadSettings()
     notify(`已导入方案 ${name}，从下拉框切换使用`, 'success')
   } catch (error) { notify(`导入失败: ${error}`, 'error') }

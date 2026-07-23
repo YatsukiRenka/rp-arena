@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: AGPL-3.0-only
+from __future__ import annotations
 
 import json
 import os
@@ -242,7 +243,10 @@ class UsageLedgerTests(unittest.TestCase):
             ],
         })
 
-        response = self.client.post('/api/usage/reset')
+        blocked = self.client.post('/api/usage/reset')
+        self.assertEqual(blocked.status_code, 403)  # 非 JSON 请求被 CSRF 守卫拦下
+
+        response = self.client.post('/api/usage/reset', json={})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {'ok': True, 'cleared': 1})
 

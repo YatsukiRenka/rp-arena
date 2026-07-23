@@ -42,7 +42,6 @@ def migrate_data_layout(root=None, data_dir=None):
         if os.path.exists(old) and not os.path.exists(new):
             shutil.move(old, new)
 
-migrate_data_layout()
 _cli_config = next((a for a in sys.argv[1:] if not a.startswith('-')), None)
 CFG_PATH = _cli_config or os.path.join(DATA_DIR, 'config.json')
 RUNTIME_HOST = None   # __main__ 下由 CLI 覆盖;供 spawn_updater 更新重启时原样回放
@@ -59,17 +58,25 @@ UPDATE_REPO = 'YatsukiRenka/rp-arena'
 UPDATE_API = f'https://api.github.com/repos/{UPDATE_REPO}/releases/latest'
 UPDATE_RELEASES_API = f'https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=100'
 UPDATE_MAX_BYTES = 100 * 1024 * 1024
-os.makedirs(STATE_DIR, exist_ok=True)
-os.makedirs(LOG_DIR, exist_ok=True)
-os.makedirs(PROF_DIR, exist_ok=True)
-os.makedirs(USAGE_DIR, exist_ok=True)
 
+# import 本身不落盘:目录创建、数据迁移与日志文件都在 __main__ 启动时显式初始化,
+# 让测试与库式复用可以干净地 import 而不产生副作用。
 LOG = logging.getLogger('rp_arena')
 LOG.setLevel(logging.INFO)
-_h = RotatingFileHandler(os.path.join(LOG_DIR, 'rp_arena.log'),
-                         maxBytes=5 * 1024 * 1024, backupCount=3, encoding='utf-8')
-_h.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
-LOG.addHandler(_h)
+LOG.addHandler(logging.NullHandler())
+_h = None
+
+def _ensure_runtime_dirs():
+    for path in (STATE_DIR, LOG_DIR, PROF_DIR, USAGE_DIR):
+        os.makedirs(path, exist_ok=True)
+
+def _setup_file_logging():
+    global _h
+    os.makedirs(LOG_DIR, exist_ok=True)
+    _h = RotatingFileHandler(os.path.join(LOG_DIR, 'rp_arena.log'),
+                             maxBytes=5 * 1024 * 1024, backupCount=3, encoding='utf-8')
+    _h.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+    LOG.addHandler(_h)
 
 LOG_LEVELS = {
     'DEBUG': logging.DEBUG,
@@ -87,19 +94,33 @@ def apply_log_level(value):
     name = normalize_log_level(value)
     level = LOG_LEVELS[name]
     LOG.setLevel(level)
-    _h.setLevel(level)
+    if _h is not None:
+        _h.setLevel(level)
     logging.getLogger('werkzeug').setLevel(level)
     return name
 
 THINK_RE = re.compile(r'<think(?:ing)?>.*?</think(?:ing)?>', re.S)
+THINK_OPEN_RE = re.compile(r'<think(?:ing)?>')
 
 def strip_think(text):
-    """去掉部分模型泄漏到正文里的思考块(<think>/<thinking>,含未闭合的前缀情况)。"""
+    """去掉部分模型泄漏到正文里的思考块(<think>/<thinking>);未闭合的开标签起全部视为思考。"""
     text = THINK_RE.sub('', text)
-    m = re.match(r'\s*<think(?:ing)?>', text)
-    if m:  # 只有开标签没闭合:内容全是思考,丢弃到最后一个闭合处或整体
-        text = re.sub(r'\s*<think(?:ing)?>.*', '', text, flags=re.S)
+    m = THINK_OPEN_RE.search(text)
+    if m:
+        text = text[:m.start()]
     return text.strip()
+
+def visible_stream_text(text):
+    """流式期间可安全外显的前缀:同 strip_think,并扣住结尾可能是开标签前缀的片段,
+    等下一个增量确认后再放行,保证已发送的文本不会被后续增量推翻。"""
+    text = THINK_RE.sub('', text)
+    m = THINK_OPEN_RE.search(text)
+    if m:
+        return text[:m.start()]
+    for i in range(min(len(text), 9), 0, -1):
+        if '<thinking>'.startswith(text[-i:]):
+            return text[:-i]
+    return text
 
 CFG_LOCK = threading.Lock()
 USAGE_LOCK = threading.RLock()
@@ -110,19 +131,22 @@ CC_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
 # 保存的旧会话；新会话参数由各厂商自己的字段表达，不能再互相映射。
 LEGACY_THINK_BUDGETS = {'low': 2048, 'medium': 8192, 'high': 16384}
 
-def _atomic_write_json(path, data, indent=1):
+def _atomic_write(path, write):
     """原子落盘:先写临时文件并 fsync,再 os.replace,避免崩溃/并发留下半截文件。"""
     os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
     temporary = f'{path}.tmp-{os.getpid()}'
     try:
         with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=indent)
+            write(handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
+
+def _atomic_write_json(path, data, indent=1):
+    _atomic_write(path, lambda handle: json.dump(data, handle, ensure_ascii=False, indent=indent))
 
 def load_cfg():
     with open(CFG_PATH, encoding='utf-8') as handle:
@@ -164,6 +188,18 @@ def _guard_host_header():
 
 # ---------- 提示词组装 ----------
 
+def _scoped_path(rel):
+    """把用户提供的相对路径限制在程序目录内;越界或非法返回 None。
+
+    用分隔符边界而非裸 startswith,避免 rp-arena 与同前缀兄弟目录 rp-arena-x 混淆。
+    """
+    if not isinstance(rel, str) or not rel:
+        return None
+    target = os.path.realpath(os.path.join(HERE, rel))
+    if target != HERE and not target.startswith(HERE + os.sep):
+        return None
+    return target
+
 def entry_keys(entry):
     k = entry['key']
     for p in ('_or_', '_and_'):
@@ -174,7 +210,10 @@ def entry_keys(entry):
 def read_asset(path):
     if not path:
         return ''
-    with open(os.path.join(HERE, path), encoding='utf-8') as handle:
+    target = _scoped_path(path)
+    if not target:
+        raise ValueError(f'提示词文件路径越出程序目录: {path}')
+    with open(target, encoding='utf-8') as handle:
         return handle.read()
 
 def build_system(prompt_cfg, messages):
@@ -184,7 +223,10 @@ def build_system(prompt_cfg, messages):
         parts.append(base)
     wb_file = prompt_cfg.get('worldbook_file')
     if wb_file:
-        with open(os.path.join(HERE, wb_file), encoding='utf-8') as handle:
+        wb_path = _scoped_path(wb_file)
+        if not wb_path:
+            raise ValueError(f'世界书路径越出程序目录: {wb_file}')
+        with open(wb_path, encoding='utf-8') as handle:
             wb = json.load(handle)['world_book']
         depth = int(prompt_cfg.get('scan_depth', 10))
         recent = ' '.join(m['content'] for m in messages[-depth:])
@@ -737,7 +779,8 @@ def call_anthropic(ch, model, params, system, messages, stream):
         _raise_http(r)
     j = r.json()
     blocks = j.get('content', [])
-    out = ['\n'.join(b.get('text', '') for b in blocks if b.get('type') == 'text')]
+    # 与流式路径保持一致:多个 text block 直接拼接,不额外插入换行
+    out = [''.join(b.get('text', '') for b in blocks if b.get('type') == 'text')]
     u = j.get('usage')
     if u:
         usage = _anthropic_usage(u)
@@ -1126,6 +1169,7 @@ def _write_usage_migration_marker_locked(record_count, approx_count):
         'records': record_count,
         'approx_date_records': approx_count,
     }
+    os.makedirs(USAGE_DIR, exist_ok=True)
     temporary = USAGE_MIGRATION_PATH + f'.tmp-{os.getpid()}'
     try:
         with open(temporary, 'w', encoding='utf-8') as handle:
@@ -1154,6 +1198,7 @@ def _write_usage_reset_marker_locked(ts, cleared):
         'reset_at': dt.datetime.fromtimestamp(ts).astimezone().isoformat(timespec='seconds'),
         'cleared_records': cleared,
     }
+    os.makedirs(USAGE_DIR, exist_ok=True)
     temporary = USAGE_RESET_PATH + f'.tmp-{os.getpid()}'
     try:
         with open(temporary, 'w', encoding='utf-8') as handle:
@@ -1617,27 +1662,76 @@ def _json_body():
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else {}
 
+def _config_rev(cfg):
+    try:
+        return int(cfg.get('rev') or 0)
+    except (TypeError, ValueError):
+        return 0
+
+def _validate_config(cfg):
+    """最小结构校验:挡住会推迟到发送时才炸的坏配置。
+
+    刻意不校验引用完整性——删渠道后带悬空引用的卡片必须仍能保存,
+    发送侧对悬空引用已有清晰报错并允许在卡片上重新选择。
+    """
+    for key in ('channels', 'prompts', 'sessions'):
+        if key not in cfg:
+            return f'缺少 {key}'
+        items = cfg[key]
+        if not isinstance(items, list):
+            return f'{key} 必须是列表'
+        seen = set()
+        for item in items:
+            if not isinstance(item, dict):
+                return f'{key} 的成员必须是对象'
+            iid = item.get('id')
+            if not isinstance(iid, (str, int)) or str(iid).strip() == '':
+                return f'{key} 的成员缺少 id'
+            if str(iid) in seen:
+                return f'{key} 存在重复 id: {iid}'
+            seen.add(str(iid))
+    for channel in cfg['channels']:
+        if channel.get('type') and channel['type'] not in CALLERS:
+            return f"未知渠道类型: {channel['type']}"
+    return None
+
 @app.get('/api/config')
 def api_config_get():
     cfg = load_cfg()
     cfg['log_level'] = normalize_log_level(cfg.get('log_level'))
+    cfg['rev'] = _config_rev(cfg)
     return jsonify(cfg)
 
 @app.post('/api/config')
 def api_config_set():
-    cfg = request.get_json()
+    cfg = request.get_json(silent=True)
     if not isinstance(cfg, dict):
-        return jsonify({'ok': False, 'error': '配置必须是 JSON 对象'})
-    for key in ('channels', 'prompts', 'sessions'):
-        if key not in cfg:
-            return jsonify({'ok': False, 'error': f'缺少 {key}'})
+        return jsonify({'ok': False, 'error': '配置必须是 JSON 对象'}), 400
+    error = _validate_config(cfg)
+    if error:
+        return jsonify({'ok': False, 'error': error}), 400
     cfg['log_level'] = normalize_log_level(cfg.get('log_level'))
-    save_cfg(cfg)
+    with CFG_LOCK:
+        # 乐观并发:客户端带上它读到的 rev,过期则拒绝,防止多标签页互相覆盖。
+        # 不带 rev 的旧客户端按原语义直接覆盖。
+        try:
+            current_rev = _config_rev(load_cfg())
+        except (OSError, json.JSONDecodeError):
+            current_rev = 0
+        try:
+            incoming_rev = int(cfg.get('rev'))
+        except (TypeError, ValueError):
+            incoming_rev = None   # 旧客户端或异常值:退回直接覆盖语义
+        if incoming_rev is not None and incoming_rev != current_rev:
+            return jsonify({'ok': False,
+                            'error': '配置已被其他页面修改,已重新加载,请重试'}), 409
+        cfg['rev'] = current_rev + 1
+        _atomic_write_json(CFG_PATH, cfg)  # save_cfg 会重复取锁,此处直接写
     level = apply_log_level(cfg['log_level'])
-    LOG.debug('config saved profile=%s channels=%d prompts=%d sessions=%d log_level=%s',
+    LOG.debug('config saved profile=%s channels=%d prompts=%d sessions=%d log_level=%s rev=%d',
               cur_profile(cfg), len(cfg['channels']), len(cfg['prompts']),
-              len(cfg['sessions']), level)
-    return jsonify({'ok': True, 'log_level': level})
+              len(cfg['sessions']), level, cfg['rev'])
+    return jsonify({'ok': True, 'log_level': level, 'rev': cfg['rev']})
 
 @app.get('/api/usage')
 def api_usage():
@@ -1657,6 +1751,9 @@ def api_usage():
 
 @app.post('/api/usage/reset')
 def api_usage_reset():
+    # 跨站表单和 no-cors fetch 带不了 application/json,以此挡掉对破坏性端点的 CSRF
+    if not request.is_json:
+        return jsonify({'ok': False, 'error': '需要 JSON 请求体'}), 403
     cleared = reset_usage_ledger()
     LOG.info('usage ledger reset cleared=%d', cleared)
     return jsonify({'ok': True, 'cleared': cleared})
@@ -1724,10 +1821,24 @@ def api_update_apply():
 @app.get('/api/profiles')
 def api_profiles():
     cur = cur_profile()
-    names = sorted(f[:-5] for f in os.listdir(PROF_DIR) if f.endswith('.json'))
+    files = os.listdir(PROF_DIR) if os.path.isdir(PROF_DIR) else []
+    names = sorted(f[:-5] for f in files if f.endswith('.json'))
     if cur not in names:
         names.insert(0, cur)
     return jsonify({'current': cur, 'list': names})
+
+@app.get('/api/profiles/export')
+def api_profiles_export():
+    """导出指定方案的快照 JSON;当前方案先落盘,保证导出的是最新配置。"""
+    name = safe_name(request.args.get('name'))
+    cfg = load_cfg()
+    if name == cur_profile(cfg):
+        snapshot(cfg)
+    p = prof_path(name)
+    if not os.path.exists(p):
+        return jsonify({'ok': False, 'error': f'方案 {name} 不存在'}), 404
+    with open(p, encoding='utf-8') as handle:
+        return jsonify({'ok': True, 'name': name, 'content': handle.read()})
 
 @app.post('/api/profiles')
 def api_profiles_act():
@@ -1765,6 +1876,19 @@ def api_profiles_act():
         save_cfg(new)
         apply_log_level(new['log_level'])
         LOG.info(f'profile load {name}')
+        return jsonify({'ok': True})
+    if act == 'import':   # 导入完整方案 JSON 为新快照;不覆盖当前使用中的方案
+        data = d.get('data')
+        if (not isinstance(data, dict)
+                or not any(key in data for key in ('channels', 'prompts', 'sessions'))):
+            return jsonify({'ok': False, 'error': '不是 RP Arena 配置方案文件'})
+        if name == cur:
+            return jsonify({'ok': False, 'error': '不能覆盖当前使用中的方案,请换个名字'})
+        data['profile'] = name
+        for key in ('channels', 'prompts', 'sessions'):
+            data.setdefault(key, [])
+        _atomic_write_json(prof_path(name), data)
+        LOG.info(f'profile import {name}')
         return jsonify({'ok': True})
     if act == 'del':
         if name == cur:
@@ -1852,17 +1976,31 @@ def api_preview():
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)[:300]})
 
-def _scoped_path(rel):
-    """把用户提供的相对路径限制在程序目录内;越界或非法返回 None。
+_WRITE_DENIED_TOP = {'data', '.git', '.updates', 'node_modules'}
 
-    用分隔符边界而非裸 startswith,避免 rp-arena 与同前缀兄弟目录 rp-arena-x 混淆。
-    """
-    if not isinstance(rel, str) or not rel:
-        return None
-    target = os.path.realpath(os.path.join(HERE, rel))
-    if target != HERE and not target.startswith(HERE + os.sep):
-        return None
-    return target
+def _managed_program_files():
+    """update_manifest.json 声明的程序文件集合;文件端点不得覆盖它们。"""
+    try:
+        with open(os.path.join(HERE, 'update_manifest.json'), encoding='utf-8') as handle:
+            managed = json.load(handle).get('managed_files')
+    except (OSError, ValueError, AttributeError):
+        managed = None
+    if not isinstance(managed, list):
+        return set()
+    return {os.path.realpath(os.path.join(HERE, item))
+            for item in managed if isinstance(item, str)}
+
+def _writable_path(rel):
+    """文件写入端点的路径校验:限制在程序目录内,且不碰运行数据与程序自带文件。"""
+    target = _scoped_path(rel)
+    if not target or target == HERE:
+        return None, 'path out of scope'
+    top = os.path.relpath(target, HERE).split(os.sep)[0].lower()
+    if top in _WRITE_DENIED_TOP:
+        return None, f'不允许写入 {top}/ 目录'
+    if target in _managed_program_files():
+        return None, '不允许覆盖程序自带文件,请复制到 assets/ 等目录后再引用'
+    return target, None
 
 @app.get('/api/file')
 def api_file_get():
@@ -1877,15 +2015,13 @@ def api_file_get():
 @app.post('/api/file')
 def api_file_put():
     d = _json_body()
-    p = _scoped_path(d.get('path'))
+    p, deny = _writable_path(d.get('path'))
     if not p:
-        return jsonify({'ok': False, 'error': 'path out of scope'}), 400
+        return jsonify({'ok': False, 'error': deny}), 400
     content = d.get('content')
     if not isinstance(content, str):
         return jsonify({'ok': False, 'error': 'content 必须是字符串'}), 400
-    os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
-    with open(p, 'w', encoding='utf-8') as handle:
-        handle.write(content)
+    _atomic_write(p, lambda handle: handle.write(content))
     return jsonify({'ok': True})
 
 @app.get('/api/sessions')
@@ -1931,12 +2067,17 @@ def api_send():
                      f"stream={stream} in={len(text)}ch")
             st = load_state(sid)
             msgs = st['messages'] + [{'role': 'user', 'content': text}]
-            system = build_system(pr, msgs)
+            try:
+                system = build_system(pr, msgs)
+            except Exception as e:  # 档案指向的文件缺失/越界/JSON 损坏,以错误事件返回而不是中断流
+                LOG.error(f'send sid={sid} 提示词组装失败: {str(e)[:200]}')
+                yield ev({'t': 'e', 'error': f'提示词组装失败: {str(e)[:200]}'})
+                return
             api_msgs = [{'role': m['role'], 'content': m['content']} for m in msgs]  # 去掉 meta 等私有字段再外发
             acc, err, usage, first_ms = '', None, None, None
             for attempt in range(3):
                 try:
-                    acc = ''
+                    acc, emitted = '', 0
                     for chunk in caller_for(ch)(ch, s['model'], params, system, api_msgs, stream):
                         if isinstance(chunk, dict):  # 调用器末尾透传的 usage 统计
                             usage = chunk.get('usage') or usage
@@ -1944,7 +2085,11 @@ def api_send():
                         if first_ms is None:
                             first_ms = round((time.time() - t0) * 1000)
                         acc += chunk
-                        yield ev({'t': 'd', 'text': chunk})
+                        # 只外显过滤思考块后的增量,泄漏的 <think> 内容不再闪现在流式界面上
+                        visible = visible_stream_text(acc)
+                        if len(visible) > emitted:
+                            yield ev({'t': 'd', 'text': visible[emitted:]})
+                            emitted = len(visible)
                     err = None
                     break
                 except Exception as e:
@@ -2157,6 +2302,9 @@ if __name__ == '__main__':
         CFG_PATH = _args.config if os.path.isabs(_args.config) else os.path.abspath(_args.config)
     RUNTIME_HOST = _args.host
     RUNTIME_PORT = _args.port
+    migrate_data_layout()   # 先迁移旧布局再建目录,否则新目录存在会跳过迁移
+    _ensure_runtime_dirs()
+    _setup_file_logging()
     if not os.path.exists(CFG_PATH):
         example = os.path.join(HERE, 'config.example.json')
         if os.path.exists(example):
