@@ -104,6 +104,7 @@ class UpdaterTests(unittest.TestCase):
             git = ['git', '-C', str(root)]
             subprocess.run(git + ['init', '-q'], check=True)
             (root / 'app.txt').write_text('app', encoding='utf-8')
+            (root / '启动.bat').write_text('@echo off\n', encoding='utf-8')
             (root / '.gitattributes').write_text(
                 '.github export-ignore\n.github/** export-ignore\n'
                 '.gitattributes export-ignore\n',
@@ -114,7 +115,7 @@ class UpdaterTests(unittest.TestCase):
             write_json(root / updater.MANIFEST_NAME, {
                 'schema': 1,
                 'version': '2.0.0',
-                'managed_files': [updater.MANIFEST_NAME, 'app.txt'],
+                'managed_files': [updater.MANIFEST_NAME, 'app.txt', '启动.bat'],
             })
 
             updater.validate_manifest_tree(root, '2.0.0')

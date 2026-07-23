@@ -27,13 +27,16 @@ def main():
     print('---')
     print()
     if '-' in version:
-        print('> **Beta 预发布说明**:内置更新默认只检查 GitHub 最新正式 Release。若希望接收 '
-              'Beta，请在「设置 → 关于 → 软件更新」勾选「允许 Beta 更新」后重新检查并安装；'
-              '该偏好只保存在当前浏览器。')
+        print('> **Beta 预发布说明**:Python 启动版的内置更新默认只检查 GitHub 最新正式 '
+              'Release。若希望接收 Beta，请在「设置 → 关于 → 软件更新」勾选「允许 Beta '
+              '更新」后重新检查并安装；该偏好只保存在当前浏览器。')
     else:
-        print('> **推荐从本版本开始使用页面内置的自动更新**:打开「设置 → 关于 → '
-              '检查更新」即可校验并一键安装后续新版本,无需手动替换文件;'
-              '手动更新步骤仅作为备用方案保留在 README。')
+        print('> **Python 启动版可使用页面内置更新**:打开「设置 → 关于 →检查更新」即可 '
+              '校验并一键安装后续新版本。Windows EXE 安装版和 portable 版请从本 Release '
+              '下载对应的新安装包升级。')
+    print()
+    print('> **下载选择**:Windows 普通用户请选择 `windows-installer.exe`;不想安装请选择 '
+          '`windows-portable.zip`;已有 Python 环境请选择 `python.zip`。')
     print()
     print(f'完整历史见 [CHANGELOG.md]({REPO_URL}/blob/v{version}/CHANGELOG.md)。')
 

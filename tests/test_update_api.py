@@ -82,6 +82,13 @@ class UpdateApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertFalse(response.get_json()['ok'])
 
+    @mock.patch.object(rp_arena, '_in_app_update_supported', return_value=False)
+    def test_frozen_distribution_rejects_in_app_apply(self, _supported):
+        response = self.client.post(
+            '/api/update/apply', json={}, headers={'X-RP-Arena-Update': '1'})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('Windows EXE', response.get_json()['error'])
+
     def test_version_tuple_supports_semver_prereleases(self):
         self.assertLess(rp_arena._version_tuple('2.1.0-beta.1'), rp_arena._version_tuple('2.1.0-beta.2'))
         self.assertLess(rp_arena._version_tuple('2.1.0-beta.2'), rp_arena._version_tuple('2.1.0'))
@@ -99,6 +106,33 @@ class UpdateApiTests(unittest.TestCase):
         self.assertTrue(info['ahead'])
         self.assertFalse(info['available'])
         self.assertEqual(info['channel'], 'stable')
+
+    @mock.patch.object(rp_arena.requests, 'get')
+    @mock.patch.object(rp_arena, '_in_app_update_supported', return_value=False)
+    def test_frozen_distribution_can_check_but_not_apply_source_zip(self, _supported, get):
+        response = mock.Mock()
+        response.json.return_value = {
+            'tag_name': 'v1.1.3',
+            'assets': [{
+                'name': 'rp-arena-v1.1.3.zip',
+                'size': 1234,
+                'digest': 'sha256:' + 'a' * 64,
+                'browser_download_url': 'https://example.invalid/rp-arena-v1.1.3.zip',
+            }, {
+                'name': 'rp-arena-v1.1.3-windows-portable.zip',
+                'size': 5678,
+                'digest': 'sha256:' + 'b' * 64,
+                'browser_download_url': 'https://example.invalid/rp-arena-v1.1.3-windows-portable.zip',
+            }],
+        }
+        get.return_value = response
+        with mock.patch.object(rp_arena, 'APP_VERSION', '1.1.2'), \
+                mock.patch.object(rp_arena, 'RUNTIME_DISTRIBUTION', 'windows-portable'):
+            info = rp_arena.latest_release()
+        self.assertTrue(info['available'])
+        self.assertFalse(info['can_apply'])
+        self.assertEqual(info['asset_name'], 'rp-arena-v1.1.3-windows-portable.zip')
+        self.assertIn('Windows EXE', info['apply_unavailable_reason'])
 
     @mock.patch.object(rp_arena.requests, 'get')
     def test_latest_release_selects_highest_beta_when_enabled(self, get):

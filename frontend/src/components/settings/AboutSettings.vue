@@ -29,6 +29,12 @@ function bytes(value: number | undefined): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
+function distribution(value: string | undefined): string {
+  if (value === 'windows-installed') return 'Windows 安装版'
+  if (value === 'windows-portable') return 'Windows 便携版'
+  return 'Python 启动版'
+}
+
 async function load(): Promise<void> {
   try { about.value = await getJson<AboutResponse>('/api/about') }
   catch (error) { aboutError.value = String(error) }
@@ -45,7 +51,10 @@ async function checkUpdate(): Promise<void> {
     update.value = response
     checkedWithBeta.value = includeBeta
     const releaseKind = response.prerelease ? ' · Beta 预发布' : ''
-    if (response.available) updateStatus.value = `发现 v${response.latest_version}${releaseKind} · ${bytes(response.asset_size)}${response.can_apply ? '' : ' · Release 缺少可校验安装包'}`
+    if (response.available) {
+      const unavailable = response.apply_unavailable_reason || 'Release 缺少可校验安装包'
+      updateStatus.value = `发现 v${response.latest_version}${releaseKind} · ${bytes(response.asset_size)}${response.can_apply ? '' : ` · ${unavailable}`}`
+    }
     else if (response.ahead) updateStatus.value = `当前 v${response.current_version} 高于${includeBeta ? '所选通道' : '最新正式版'} v${response.latest_version}`
     else updateStatus.value = `当前 v${response.current_version} 已是最新版`
   } catch (error) {
@@ -104,7 +113,7 @@ onMounted(load)
 <template>
   <div class="aboutcard">
     <h2>RP Arena <span class="hint">{{ aboutError ? '信息加载失败' : `v${about?.version || ''}` }}</span></h2><div class="hint">多模型角色扮演提示词并行测试台</div>
-    <div class="aboutgrid"><div class="k">当前方案</div><div>{{ about?.profile || '—' }}</div><div class="k">Python</div><div>{{ about?.python || '—' }}</div><div class="k">日志等级</div><div>{{ about?.log_level || '—' }}</div><div class="k">运行方式</div><div>仅监听本机 127.0.0.1</div><div class="k">开源许可</div><div><a :href="about?.license_url || 'https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE'" target="_blank" rel="noopener noreferrer">{{ about?.license || 'AGPL-3.0-only' }}</a></div><div class="k">版权所有</div><div>{{ about?.copyright || 'Copyright (C) 2026 Yatsuki Renka' }}</div></div>
+    <div class="aboutgrid"><div class="k">当前方案</div><div>{{ about?.profile || '—' }}</div><div class="k">Python</div><div>{{ about?.python || '—' }}</div><div class="k">发行方式</div><div>{{ distribution(about?.distribution) }}</div><div class="k">日志等级</div><div>{{ about?.log_level || '—' }}</div><div class="k">运行方式</div><div>仅监听本机 127.0.0.1</div><div class="k">开源许可</div><div><a :href="about?.license_url || 'https://github.com/YatsukiRenka/rp-arena/blob/main/LICENSE'" target="_blank" rel="noopener noreferrer">{{ about?.license || 'AGPL-3.0-only' }}</a></div><div class="k">版权所有</div><div>{{ about?.copyright || 'Copyright (C) 2026 Yatsuki Renka' }}</div></div>
     <div class="notice">{{ privacy }}</div>
     <div class="updatebox"><div class="updatehead"><b>软件更新</b><span class="hint" role="status" aria-live="polite">{{ updateStatus }}</span><label class="update-channel" :class="{disabled: checking || applying}" title="允许检查和安装 Beta 预发布版本；该偏好只保存在本浏览器"><input v-model="allowBetaUpdates" type="checkbox" :disabled="checking || applying" aria-describedby="beta-update-copy" @change="changeUpdateChannel"><span>允许 Beta 更新</span></label><button class="sec" :disabled="checking || applying" @click="checkUpdate">检查更新</button><button v-if="update?.available" :disabled="!update.can_apply || applying" @click="applyUpdate">下载并更新</button></div><div v-if="update?.notes" class="updatenotes markdown update-notes-visible" v-html="markdown(update.notes)" /><a v-if="update?.release_url" class="updatelink update-link-visible" :href="update.release_url" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a><div id="beta-update-copy" class="hint update-copy">只在点击后连接 GitHub。默认只检查正式版；允许 Beta 后，该偏好仅保存在本浏览器。更新器不会覆盖本地配置、密钥、会话、日志和自定义素材。</div></div>
     <p class="hint">本程序不提供任何担保。你可以按照 GNU Affero General Public License v3.0 的条款重新分发和/或修改本程序。</p>

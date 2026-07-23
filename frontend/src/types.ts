@@ -124,6 +124,21 @@ export interface ApiResult {
   [key: string]: unknown
 }
 
+export interface StorageInfo extends ApiResult {
+  current_root?: string
+  selected_root?: string
+  default_root?: string
+  distribution?: string
+  is_custom?: boolean
+  can_choose_directory?: boolean
+  migration_pending?: boolean
+}
+
+export interface StorageMoveResponse extends StorageInfo {
+  copied?: string[]
+  restart_required?: boolean
+}
+
 export interface SendDeltaEvent {t: 'd'; text: string}
 export interface SendRetryEvent {t: 'retry'; n: number; error: string}
 export interface SendErrorEvent {t: 'e'; error: string}
@@ -175,6 +190,7 @@ export interface AboutResponse {
   version?: string
   profile?: string
   python?: string
+  distribution?: string
   log_level?: string
   license?: string
   license_url?: string
@@ -187,6 +203,7 @@ export interface UpdateResponse extends ApiResult {
   available?: boolean
   ahead?: boolean
   can_apply?: boolean
+  apply_unavailable_reason?: string
   latest_version?: string
   current_version?: string
   channel?: 'stable' | 'beta'

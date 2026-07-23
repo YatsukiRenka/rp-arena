@@ -25,10 +25,44 @@ import logging
 from logging.handlers import RotatingFileHandler
 from flask import Flask, request, jsonify, Response, send_file, render_template
 import requests
+from storage_location import (
+    StorageLocationError,
+    ensure_storage_root,
+    finalize_pending_cleanup,
+    prepare_storage_move,
+    resolve_runtime_storage,
+)
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.1.0-beta.4'
-HERE = os.path.dirname(os.path.abspath(__file__))
+APP_VERSION = '2.1.0-beta.7'
+
+
+def _runtime_storage(*, frozen=None, executable=None, module_file=None,
+                     resource_bundle=None, environ=None, portable=None):
+    """解析程序资源、默认数据根和用户选定的数据根；import 阶段不写文件。"""
+    frozen = bool(getattr(sys, 'frozen', False) if frozen is None else frozen)
+    return resolve_runtime_storage(
+        frozen=frozen,
+        executable=executable or sys.executable,
+        module_file=module_file or __file__,
+        resource_bundle=resource_bundle or getattr(sys, '_MEIPASS', None),
+        environ=os.environ if environ is None else environ,
+        portable=portable,
+    )
+
+
+def _runtime_roots(**kwargs):
+    """兼容既有测试的轻量 Interface：返回 (资源目录, 当前可写目录, 发行方式)。"""
+    storage = _runtime_storage(**kwargs)
+    return storage.resource_root, storage.writable_root, storage.distribution
+
+
+IS_FROZEN = bool(getattr(sys, 'frozen', False))
+RUNTIME_STORAGE = _runtime_storage()
+RESOURCE_ROOT = RUNTIME_STORAGE.resource_root
+HERE = RUNTIME_STORAGE.writable_root
+RUNTIME_DISTRIBUTION = RUNTIME_STORAGE.distribution
+PROGRAM_ROOT = RUNTIME_STORAGE.program_root
 DATA_DIR = os.path.join(HERE, 'data')   # 全部运行期数据集中在这里,顶层只留程序与文档
 
 def migrate_data_layout(root=None, data_dir=None):
@@ -42,8 +76,9 @@ def migrate_data_layout(root=None, data_dir=None):
         if os.path.exists(old) and not os.path.exists(new):
             shutil.move(old, new)
 
-_cli_config = next((a for a in sys.argv[1:] if not a.startswith('-')), None)
-CFG_PATH = _cli_config or os.path.join(DATA_DIR, 'config.json')
+# 仅在 initialize_runtime() 解析命令行后覆盖配置路径；不能在 import 时把
+# `--port 7860` 的数值误认为位置配置文件。
+CFG_PATH = os.path.join(DATA_DIR, 'config.json')
 RUNTIME_HOST = None   # __main__ 下由 CLI 覆盖;供 spawn_updater 更新重启时原样回放
 RUNTIME_PORT = None
 STATE_DIR = os.path.join(DATA_DIR, 'state')
@@ -125,7 +160,10 @@ def visible_stream_text(text):
 CFG_LOCK = threading.Lock()
 USAGE_LOCK = threading.RLock()
 UPDATE_LOCK = threading.Lock()
+STORAGE_LOCK = threading.Lock()
+STORAGE_PICKER_LOCK = threading.Lock()
 UPDATE_BUSY = False
+STORAGE_MIGRATION_PENDING = False
 CC_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
 # 2.1.0-beta.3 以前所有协议共用这一组档位。保留它仅用于读取已经
 # 保存的旧会话；新会话参数由各厂商自己的字段表达，不能再互相映射。
@@ -181,7 +219,11 @@ def by_id(items, iid):
             return x
     raise KeyError(iid)
 
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    template_folder=os.path.join(RESOURCE_ROOT, 'templates'),
+    static_folder=os.path.join(RESOURCE_ROOT, 'static'),
+)
 LOCKS = {}
 _LOOPBACK_HOST_NAMES = {'localhost', ''}
 
@@ -197,27 +239,44 @@ def _host_only(raw):
 def _guard_host_header():
     """反 DNS 重绑定:只接受回环名或 IP 字面量的 Host,拒绝任意外部域名指向本机。"""
     host = _host_only(request.host)
-    if host in _LOOPBACK_HOST_NAMES:
-        return None
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        return jsonify({'ok': False, 'error': 'Host 头不被允许'}), 403
+    if host not in _LOOPBACK_HOST_NAMES:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return jsonify({'ok': False, 'error': 'Host 头不被允许'}), 403
+    if STORAGE_MIGRATION_PENDING and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        return jsonify({
+            'ok': False,
+            'error': '本地数据已迁移，请关闭并重新打开 RP Arena 后继续操作',
+        }), 409
     return None
 
 # ---------- 提示词组装 ----------
 
-def _scoped_path(rel):
-    """把用户提供的相对路径限制在程序目录内;越界或非法返回 None。
-
-    用分隔符边界而非裸 startswith,避免 rp-arena 与同前缀兄弟目录 rp-arena-x 混淆。
-    """
+def _scoped_child(root, rel):
+    """把相对路径限制在指定目录内;越界或非法返回 None。"""
     if not isinstance(rel, str) or not rel:
         return None
-    target = os.path.realpath(os.path.join(HERE, rel))
-    if target != HERE and not target.startswith(HERE + os.sep):
+    root = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(root, rel))
+    if target != root and not target.startswith(root + os.sep):
         return None
     return target
+
+
+def _scoped_path(rel):
+    """读取用户素材或打包资源，始终拒绝越出各自根目录的路径。
+
+    已安装 EXE 的用户素材放在可写目录；若那里没有同名文件，才回退到只读的
+    bundle 资源（例如 samples/）。源码版两者相同，保持原有行为。
+    """
+    target = _scoped_child(HERE, rel)
+    if not target:
+        return None
+    if os.path.exists(target) or os.path.realpath(HERE) == os.path.realpath(RESOURCE_ROOT):
+        return target
+    bundled = _scoped_child(RESOURCE_ROOT, rel)
+    return bundled if bundled and os.path.exists(bundled) else target
 
 def entry_keys(entry):
     """返回 (匹配模式, 关键词列表):`_or_` 任一命中,`_and_` 全部命中,无前缀视为单关键词。"""
@@ -1497,6 +1556,24 @@ def collect_usage(cfg, profile=None, start_date=None, end_date=None, limit=500):
 
 # ---------- 软件更新 ----------
 
+def _in_app_update_supported():
+    """源码版可由 Python 更新器原地替换；冻结 EXE 交给安装器/portable 包升级。"""
+    return not IS_FROZEN
+
+
+def _update_unavailable_reason():
+    return '当前是 Windows EXE 版，请在 GitHub Release 下载新版安装器或 portable 包升级。'
+
+
+def _release_asset_name(version):
+    """按运行方式选择面向用户展示的资产；只有 Python 版能应用 canonical 源码 ZIP。"""
+    prefix = f'rp-arena-v{version}'
+    if _in_app_update_supported():
+        return f'{prefix}.zip'
+    if RUNTIME_DISTRIBUTION == 'windows-portable':
+        return f'{prefix}-windows-portable.zip'
+    return f'{prefix}-windows-installer.exe'
+
 def _version_tuple(value):
     match = re.fullmatch(
         r'v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?',
@@ -1551,7 +1628,7 @@ def latest_release(include_beta=False):
     latest = tag[1:] if tag.startswith('v') else tag
     latest_key = _version_tuple(latest)
     current_key = _version_tuple(APP_VERSION)
-    expected_asset = f'rp-arena-v{latest}.zip'
+    expected_asset = _release_asset_name(latest)
     asset = next(
         (item for item in data.get('assets', []) if item.get('name') == expected_asset),
         None,
@@ -1569,8 +1646,11 @@ def latest_release(include_beta=False):
         'notes': str(data.get('body') or '')[:6000],
         'asset_name': (asset or {}).get('name'),
         'asset_size': int((asset or {}).get('size') or 0),
-        'can_apply': bool(asset and re.fullmatch(r'sha256:[0-9a-f]{64}', digest)),
+        'can_apply': bool(asset and re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
+                          and _in_app_update_supported()),
     }
+    if not _in_app_update_supported():
+        public['apply_unavailable_reason'] = _update_unavailable_reason()
     public['_asset_url'] = (asset or {}).get('browser_download_url')
     public['_asset_digest'] = digest
     return public
@@ -1752,6 +1832,110 @@ def api_config_set():
               len(cfg['sessions']), level, cfg['rev'])
     return jsonify({'ok': True, 'log_level': level, 'rev': cfg['rev']})
 
+def _storage_info():
+    selected = _runtime_storage()
+    return {
+        'current_root': HERE,
+        'selected_root': selected.writable_root,
+        'default_root': selected.default_root,
+        'distribution': RUNTIME_DISTRIBUTION,
+        'is_custom': selected.is_custom,
+        'can_choose_directory': os.name == 'nt',
+        'migration_pending': STORAGE_MIGRATION_PENDING,
+    }
+
+
+def _uses_default_config_path():
+    return os.path.normcase(os.path.realpath(CFG_PATH)) == os.path.normcase(
+        os.path.realpath(os.path.join(DATA_DIR, 'config.json'))
+    )
+
+
+def _choose_storage_directory(initial):
+    """桌面版的原生目录选择器；无 Tk 时前端仍可手动输入绝对路径。"""
+    if os.name != 'nt':
+        raise StorageLocationError('当前系统请手动输入本地数据目录的绝对路径')
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        with STORAGE_PICKER_LOCK:
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes('-topmost', True)
+            try:
+                root.update()
+                return filedialog.askdirectory(
+                    parent=root,
+                    initialdir=initial if os.path.isdir(initial) else None,
+                    title='选择 RP Arena 本地数据目录',
+                    mustexist=False,
+                )
+            finally:
+                root.destroy()
+    except StorageLocationError:
+        raise
+    except Exception as exc:
+        raise StorageLocationError(f'无法打开文件夹选择器，请手动输入路径: {exc}') from exc
+
+
+@app.get('/api/storage')
+def api_storage_get():
+    return jsonify({'ok': True, **_storage_info()})
+
+
+@app.post('/api/storage/choose-directory')
+def api_storage_choose_directory():
+    if request.headers.get('X-RP-Arena-Storage') != '1':
+        return jsonify({'ok': False, 'error': '缺少本地数据目录确认标头'}), 403
+    try:
+        path = _choose_storage_directory(HERE)
+        return jsonify({'ok': True, 'path': path})
+    except StorageLocationError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 400
+
+
+@app.post('/api/storage/move')
+def api_storage_move():
+    global STORAGE_MIGRATION_PENDING
+    if request.headers.get('X-RP-Arena-Storage') != '1':
+        return jsonify({'ok': False, 'error': '缺少本地数据迁移确认标头'}), 403
+    data = request.get_json(silent=True)
+    target = data.get('path') if isinstance(data, dict) else None
+    with STORAGE_LOCK:
+        if STORAGE_MIGRATION_PENDING:
+            return jsonify({'ok': False, 'error': '本地数据已迁移，请先重启 RP Arena'}), 409
+        if UPDATE_BUSY:
+            return jsonify({'ok': False, 'error': '软件更新正在进行，暂时不能迁移本地数据'}), 409
+        if any(lock.locked() for lock in LOCKS.values()):
+            return jsonify({'ok': False, 'error': '请等待所有模型回复完成后再迁移本地数据'}), 409
+        if not _uses_default_config_path():
+            return jsonify({
+                'ok': False,
+                'error': '当前通过 --config 使用了自定义配置文件，不能从设置页迁移数据目录',
+            }), 409
+        # 复制前就冻结新的写请求,把“已复制的文件又被并发写入旧根”的窗口
+        # 收窄到守卫与处理函数之间;任何失败路径都要解冻,避免误锁死服务。
+        STORAGE_MIGRATION_PENDING = True
+        try:
+            # 先把 UI 中尚未点总保存按钮的配置落盘，再复制整套用户存储。
+            with CFG_LOCK:
+                _save_cfg_locked(load_cfg())
+            result = prepare_storage_move(RUNTIME_STORAGE, target)
+        except (StorageLocationError, OSError, json.JSONDecodeError) as exc:
+            STORAGE_MIGRATION_PENDING = False
+            LOG.warning('storage move failed target=%r error=%s', target, exc)
+            return jsonify({'ok': False, 'error': str(exc)}), 400
+        STORAGE_MIGRATION_PENDING = result.restart_required
+    LOG.info('storage move prepared current=%s target=%s copied=%s restart=%s',
+             HERE, result.writable_root, ','.join(result.copied), result.restart_required)
+    return jsonify({
+        'ok': True,
+        **_storage_info(),
+        'copied': list(result.copied),
+        'restart_required': result.restart_required,
+    })
+
+
 @app.get('/api/usage')
 def api_usage():
     try:
@@ -1784,6 +1968,7 @@ def api_about():
         'name': 'RP Arena',
         'version': APP_VERSION,
         'python': sys.version.split()[0],
+        'distribution': RUNTIME_DISTRIBUTION,
         'profile': cur_profile(cfg),
         'log_level': logging.getLevelName(LOG.level),
         'local_only': True,
@@ -1814,6 +1999,8 @@ def api_update_apply():
     global UPDATE_BUSY
     if request.headers.get('X-RP-Arena-Update') != '1':
         return jsonify({'ok': False, 'error': '缺少本机更新确认标头'}), 403
+    if not _in_app_update_supported():
+        return jsonify({'ok': False, 'error': _update_unavailable_reason()}), 409
     with UPDATE_LOCK:
         if UPDATE_BUSY:
             return jsonify({'ok': False, 'error': '更新已经在进行中'}), 409
@@ -2000,27 +2187,40 @@ def api_preview():
 
 _WRITE_DENIED_TOP = {'data', '.git', '.updates', 'node_modules'}
 
-def _managed_program_files():
-    """update_manifest.json 声明的程序文件集合;文件端点不得覆盖它们。"""
+def _managed_manifest_names():
+    """update_manifest.json 声明的受管文件原始清单;解析失败或格式非法返回空列表。"""
     try:
-        with open(os.path.join(HERE, 'update_manifest.json'), encoding='utf-8') as handle:
+        with open(os.path.join(RESOURCE_ROOT, 'update_manifest.json'), encoding='utf-8') as handle:
             managed = json.load(handle).get('managed_files')
     except (OSError, ValueError, AttributeError):
         managed = None
     if not isinstance(managed, list):
-        return set()
-    return {os.path.realpath(os.path.join(HERE, item))
-            for item in managed if isinstance(item, str)}
+        return []
+    return [item for item in managed if isinstance(item, str)]
+
+
+def _managed_program_files():
+    """受管文件的绝对真实路径集合;文件端点不得覆盖它们。"""
+    return {os.path.realpath(os.path.join(RESOURCE_ROOT, item))
+            for item in _managed_manifest_names()}
+
+
+def _managed_program_relative_files():
+    """受管文件的规范化相对路径;EXE 的用户目录同样拒绝这些保留名称。"""
+    return {os.path.normcase(os.path.normpath(item))
+            for item in _managed_manifest_names()}
 
 def _writable_path(rel):
-    """文件写入端点的路径校验:限制在程序目录内,且不碰运行数据与程序自带文件。"""
-    target = _scoped_path(rel)
-    if not target or target == HERE:
+    """文件写入端点的路径校验:只写可写目录,且不碰运行数据与程序自带文件。"""
+    target = _scoped_child(HERE, rel)
+    root = os.path.realpath(HERE)
+    if not target or target == root:
         return None, 'path out of scope'
-    top = os.path.relpath(target, HERE).split(os.sep)[0].lower()
+    relative = os.path.normcase(os.path.normpath(os.path.relpath(target, root)))
+    top = relative.split(os.sep)[0].lower()
     if top in _WRITE_DENIED_TOP:
         return None, f'不允许写入 {top}/ 目录'
-    if target in _managed_program_files():
+    if target in _managed_program_files() or relative in _managed_program_relative_files():
         return None, '不允许覆盖程序自带文件,请复制到 assets/ 等目录后再引用'
     return target, None
 
@@ -2319,21 +2519,27 @@ def _parse_cli_args(argv):
                    help='监听端口,覆盖配置中的 port(默认 7860)')
     p.add_argument('--host', default=None,
                    help='监听地址(默认 127.0.0.1)')
+    p.add_argument('--no-browser', action='store_true',
+                   help='Windows 桌面版不自动打开浏览器(供排错和自动化使用)')
+    p.add_argument('--headless', action='store_true',
+                   help='Windows 桌面版不显示运行状态窗口(供自动化使用)')
     ns = p.parse_args(argv)
     ns.config = ns.config or ns.config_opt
     return ns
 
-if __name__ == '__main__':
-    _args = _parse_cli_args(sys.argv[1:])
-    if _args.config:
-        CFG_PATH = _args.config if os.path.isabs(_args.config) else os.path.abspath(_args.config)
-    RUNTIME_HOST = _args.host
-    RUNTIME_PORT = _args.port
+def initialize_runtime(args):
+    """初始化 Core 的可写状态并返回监听地址，供 CLI 和 Windows 启动器共用。"""
+    global CFG_PATH, RUNTIME_HOST, RUNTIME_PORT, RUNTIME_STORAGE
+    if args.config:
+        CFG_PATH = args.config if os.path.isabs(args.config) else os.path.abspath(args.config)
+    RUNTIME_HOST = args.host
+    RUNTIME_PORT = args.port
+    ensure_storage_root(RUNTIME_STORAGE)
     migrate_data_layout()   # 先迁移旧布局再建目录,否则新目录存在会跳过迁移
     _ensure_runtime_dirs()
     _setup_file_logging()
     if not os.path.exists(CFG_PATH):
-        example = os.path.join(HERE, 'config.example.json')
+        example = os.path.join(RESOURCE_ROOT, 'config.example.json')
         if os.path.exists(example):
             save_cfg(json.load(open(example, encoding='utf-8')))
             print(f'未找到 {CFG_PATH},已从 config.example.json 复制,请在设置页填入 key')
@@ -2341,6 +2547,15 @@ if __name__ == '__main__':
     cfg['log_level'] = apply_log_level(cfg.get('log_level'))
     migrate_flat_state()
     ensure_usage_ledger(reconcile=True)
+    if RUNTIME_STORAGE.pending_cleanup:
+        try:
+            cleaned = finalize_pending_cleanup(RUNTIME_STORAGE)
+            LOG.info('storage migration finalized root=%s cleaned=%s',
+                     HERE, ','.join(cleaned))
+            RUNTIME_STORAGE = _runtime_storage()
+        except StorageLocationError as exc:
+            # 新根的配置已经可读，保留旧副本并让下次启动继续尝试清理，而不是阻断用户使用。
+            LOG.warning('storage migration cleanup deferred: %s', exc)
     host = RUNTIME_HOST or '127.0.0.1'
     port = RUNTIME_PORT if RUNTIME_PORT is not None else int(cfg.get('port', 7860))
     try:
@@ -2350,5 +2565,15 @@ if __name__ == '__main__':
     if not _loopback:
         print('警告:正在监听非回环地址。本服务没有鉴权,同网段任何客户端都能读取配置'
               '(含 API 密钥)并使用你的渠道;请确认网络可信,或改回默认 127.0.0.1。')
+    return host, port
+
+
+def main(argv=None):
+    args = _parse_cli_args(sys.argv[1:] if argv is None else argv)
+    host, port = initialize_runtime(args)
     print(f'RP Arena v{APP_VERSION}  http://{host}:{port}  config={CFG_PATH}')
     app.run(host=host, port=port, threaded=True)
+
+
+if __name__ == '__main__':
+    main()

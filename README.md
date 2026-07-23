@@ -37,6 +37,26 @@ RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话
 
 ## 快速开始
 
+### Windows 用户（推荐，无需安装 Python）
+
+在 GitHub Release 中按下表选择一个文件下载：
+
+| 文件 | 适用场景 | 使用方式 |
+|---|---|---|
+| `rp-arena-vX.Y.Z-windows-installer.exe` | 大多数 Windows 用户 | 双击安装；桌面与开始菜单会创建快捷方式。 |
+| `rp-arena-vX.Y.Z-windows-portable.zip` | 不想安装、希望放在 U 盘或独立文件夹 | 解压后双击 `RP Arena.exe`。配置与记录会保存在该文件夹。 |
+| `rp-arena-vX.Y.Z-python.zip` | 已经有 Python 3.9+ 的用户 | 解压后双击「安装依赖并启动.bat」。 |
+
+Windows EXE 会自动打开浏览器中的 RP Arena 页面，同时保留一个小的「正在运行」窗口；关闭该窗口即可停止本机服务。安装版首次运行默认把配置、密钥、会话和日志放在 `%LOCALAPPDATA%\RP Arena\data\`；可随时从「设置 → 通用」迁移到 D 盘或任意专用目录，卸载程序不会删除这些数据。
+
+### 将本地数据移到 D 盘或其他位置
+
+首次启动后，打开「设置 → 通用 → 本地数据目录」，选择或输入一个新的专用文件夹（例如 D:\RP Arena Data），再点「迁移并重启」。程序会复制配置、API 密钥、会话、用量、日志、自定义素材和更新缓存；随后关闭「RP Arena 正在运行」窗口并重新打开程序。新目录成功启动后，旧副本才会自动清理。
+
+请选择空的专用文件夹，不要直接选择磁盘根目录，也不要选择当前数据目录的父/子目录。portable 版如果改到外部目录，数据将不再随解压文件夹移动；用自定义配置文件启动的高级用法不支持从设置页迁移。
+
+### Python 启动版
+
 ```bash
 pip install flask requests
 python rp_arena.py        # 首次运行自动从 config.example.json 生成 data/config.json
@@ -48,11 +68,11 @@ python rp_arena.py        # 首次运行自动从 config.example.json 生成 dat
 2. 每张卡片独立回复、撤销(↩)、重roll(清空⟲后重发);
 3. 「导出全部」直接下载一个 zip(内含 `review.md` 合并评审文件与 `scores.csv`),保存位置由浏览器决定;人工可在一个文件中浏览,AI 评审时建议每次只读取一个 `REVIEW_BLOCK`。
 
-`samples/` 内置了一套最小示例(框架提示词 / 世界书 / 用户角色 / 消融变体),开箱即可体验完整流程;替换成你自己的文件即可正式使用。
+`samples/` 内置了一套最小示例(框架提示词 / 世界书 / 用户角色 / 消融变体),开箱即可体验完整流程;替换成你自己的文件即可正式使用。Python 启动 ZIP 中也提供「启动 RP Arena.bat」与「安装依赖并启动.bat」，无需手动输入命令。
 
 ### 前端开发
 
-从 v2.0.0 起，前端使用 Vue 3、TypeScript 与 Vite。普通使用与内置更新**不需要 Node.js**：Release 已包含 Vue 生产构建，仍然执行 `python rp_arena.py` 即可。只有修改前端源码时才需要 Node.js 20.19+ 或 22.12+：
+从 v2.0.0 起，前端使用 Vue 3、TypeScript 与 Vite。Windows EXE 与普通 Python 使用均**不需要 Node.js**：Release 已包含 Vue 生产构建。只有修改前端源码时才需要 Node.js 20.19+ 或 22.12+：
 
 ```bash
 # 终端 1：Flask API
@@ -70,7 +90,9 @@ npm run build           # 生成 static/dist/app.js 与 app.css
 
 ## 更新
 
-### 关于页一键更新
+Windows EXE 安装版和 portable 版当前通过下载新版 Release 升级：安装版运行新版 `windows-installer.exe` 覆盖安装即可；portable 版解压到新目录后保留原先在「通用」里选定的数据目录（默认时为旧目录的 `data/` 与 `assets/`）。Python 启动版继续支持下面的页面内置更新。
+
+### Python 启动版关于页一键更新
 
 从包含内置更新器的版本开始,打开「设置 → 关于」:
 
@@ -81,7 +103,7 @@ npm run build           # 生成 static/dist/app.js 与 app.css
 
 更新器只替换 `update_manifest.json` 声明的程序文件,不会覆盖或上传 `data/`(配置、密钥、会话、用量)、`.venv/`、自定义 `assets/` 以及旧版顶层数据目录。最近两份程序备份保存在 `.updates/backups/`,排错日志在 `.updates/updater.log`。Windows 更新时会打开一个新的服务窗口,之后仍可在该窗口按 `Ctrl+C` 停止服务。
 
-检查更新只在你点击按钮后访问 GitHub,不会发送配置、密钥、会话或用量统计。首次从不含更新器的旧版本升级,仍需使用下面的 Git 或 Release ZIP 方法一次。
+检查更新只在你点击按钮后访问 GitHub,不会发送配置、密钥、会话或用量统计。Windows EXE 版可以检查版本并跳转到 Release，但不会把源码 ZIP 应用到 EXE；请选择对应的新安装器或 portable 包。
 
 ### 手动更新
 
@@ -103,23 +125,23 @@ python rp_arena.py
 
 运行前可用 `git status` 检查自己是否修改过代码或示例文件;有本地改动时先自行备份或提交,再更新。若浏览器仍显示旧界面,使用 `Ctrl+F5` 强制刷新。
 
-### 使用 Release ZIP 的安装
+### 使用 Python 启动 ZIP 的安装/更新
 
-1. 把新版本 ZIP 解压到一个新目录,不要直接用整个压缩包覆盖旧目录。
+1. 下载 `rp-arena-vX.Y.Z-python.zip` 并解压到一个新目录，不要直接用整个压缩包覆盖旧目录。
 2. 从旧目录复制 `data/` 整个目录(旧版布局则复制 `config.json`、`configs/`、`state/`、`usage/`,新版本启动时会自动迁入 `data/`),以及自己添加的提示词/世界书文件到新目录。
 3. 不要用旧版的 `rp_arena.py`、`templates/`、`static/` 或 `config.example.json` 覆盖新版本。
-4. 在新目录执行 `python -m pip install -r requirements.txt`,然后运行 `python rp_arena.py`。
+4. 双击「安装依赖并启动.bat」，或在新目录执行 `python -m pip install -r requirements.txt` 后运行 `python rp_arena.py`。
 5. 确认配置、历史和界面正常后,再删除旧目录。
 
 现有配置与历史会由新版本直接读取;程序不会在更新时主动删除这些本地数据。
 
 ## 卸载
 
-1. 在运行终端按 `Ctrl+C` 停止服务。
-2. 如需保留数据,先备份 `data/` 目录和自定义提示词/世界书文件。
-3. 删除 RP Arena 项目目录即可。它不会安装系统服务、写注册表或上传遥测数据。
-4. 如果依赖安装在 RP Arena 专用虚拟环境中,直接删除 `.venv/` 即可;如果曾全局安装且确定没有其他 Python 项目使用它们,可执行 `python -m pip uninstall flask requests`。
-5. 若要清除最后一项浏览器偏好,删除 `http://127.0.0.1:7860` 的站点数据;其中只保存日间/夜间主题。
+1. Windows 安装版：先关闭「RP Arena 正在运行」窗口，再在 Windows「已安装的应用」中卸载 RP Arena。若也要清除密钥、会话和日志，先在「设置 → 通用」确认当前本地数据目录；未迁移过时它是 `%LOCALAPPDATA%\RP Arena\`。
+2. Windows portable 版：先关闭运行窗口；如需保留数据，备份「设置 → 通用」显示的本地数据目录（默认是解压目录的 `data/` 与 `assets/`），随后删除整个解压目录。
+3. Python 启动版：在运行终端按 `Ctrl+C` 停止服务；如需保留数据，先备份 `data/` 与自定义提示词/世界书文件，随后删除项目目录即可。
+4. Python 版如果依赖安装在 RP Arena 专用虚拟环境中，直接删除 `.venv/` 即可；如果曾全局安装且确定没有其他 Python 项目使用它们，可执行 `python -m pip uninstall flask requests`。
+5. 若要清除最后一项浏览器偏好，删除 `http://127.0.0.1:7860` 的站点数据；其中只保存日间/夜间主题。
 
 ## 配置说明
 
@@ -153,6 +175,7 @@ python rp_arena.py
 
 ```
 rp_arena.py            # 服务端(单文件 Flask)
+desktop_launcher.py     # Windows EXE 启动/单实例/退出状态窗口
 frontend/              # Vue 3 + TypeScript 源码与 Vite 开发入口
   └─ src/api/          #   Flask JSON/SSE 适配层
   └─ src/stores/       #   会话、配置、方案与流式状态
@@ -164,6 +187,8 @@ package.json           # HMR、类型检查和生产构建命令
 vite.config.ts         # /api 开发代理与固定名产物配置
 updater.py             # 独立安装、健康检查与回滚进程
 update_manifest.json   # Release ZIP 的受管程序文件清单
+packaging/             # PyInstaller、portable ZIP 与 Inno Setup 构建脚本
+requirements-build.txt # 仅 CI/维护者使用的 EXE 构建依赖
 config.example.json    # 配置模板
 samples/               # 最小示例提示词
 tests/                 # 单元测试
@@ -175,6 +200,8 @@ data/                  # 全部运行期数据(gitignore,含密钥)
   └─ logs/             #   运行日志
 .updates/              # 更新下载、程序备份与更新日志(gitignore)
 ```
+
+源码/Python 启动版默认把数据放在项目目录；Windows portable 版默认放在解压后的 `RP Arena/data/`；Windows 安装版首次默认放在 `%LOCALAPPDATA%\RP Arena\data/`。三种方式都可从「设置 → 通用」迁移到自选专用目录，且都不会把运行数据打进 Release 包。
 
 ## 注意
 

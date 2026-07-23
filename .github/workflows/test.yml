@@ -1,6 +1,6 @@
 name: Test
 
-# 每次推送与 PR 都把关:前端类型/构建产物可复现、后端多版本测试、受管清单一致性。
+# 每次推送与 PR 都把关:前端类型/构建产物可复现、后端多版本测试、受管清单一致性、Windows EXE 烟测。
 # 这些校验与 release.yml 的发版门禁保持同级,避免"日常 CI 放行、打标签才爆"。
 on:
   push:
@@ -44,10 +44,37 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: 安装依赖
-        run: python -m pip install flask requests
+        run: python -m pip install -r requirements.txt
 
       - name: 运行测试
         run: python -m unittest discover -s tests
 
       - name: 校验受管清单与仓库文件一致
         run: python updater.py --validate-manifest
+
+  windows-package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: 构建无需 Python 的 Windows EXE
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt -r requirements-build.txt
+          python packaging/build_windows.py --distpath build/windows/dist --workpath build/windows/work --specpath build/windows/spec
+
+      - name: 启动冻结 EXE 烟测
+        shell: pwsh
+        run: |
+          python packaging/smoke_windows.py --exe "build/windows/dist/RP Arena/RP Arena.exe" --port 18760 --mode portable
+          python packaging/smoke_windows.py --exe "build/windows/dist/RP Arena/RP Arena.exe" --port 18761 --mode installed
+
+      - name: 校验 portable 包不携带运行数据
+        shell: pwsh
+        run: |
+          python packaging/windows_package.py portable --source "build/windows/dist/RP Arena" --output build/windows/rp-arena-windows-portable.zip
+          if (-not (Test-Path build/windows/rp-arena-windows-portable.zip)) { throw 'portable ZIP 未生成' }
