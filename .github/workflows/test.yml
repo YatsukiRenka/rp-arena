@@ -1,6 +1,7 @@
 name: Test
 
-# 每次推送与 PR 都跑测试与类型检查,把关日常提交,而不是只在发版打标签时才校验。
+# 每次推送与 PR 都把关:前端类型/构建产物可复现、后端多版本测试、受管清单一致性。
+# 这些校验与 release.yml 的发版门禁保持同级,避免"日常 CI 放行、打标签才爆"。
 on:
   push:
     branches: ['**']
@@ -10,27 +11,43 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
 
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
 
-      - name: 安装依赖
-        run: python -m pip install flask requests
-
-      - name: 前端类型检查
+      - name: 类型检查与生产构建
         run: |
           npm ci
           npm run typecheck
+          npm run build
+
+      - name: 校验提交的 dist 与源码一致
+        run: git diff --exit-code -- static/dist
+
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 3.9 是 README 承诺的最低版本,3.12 是发版环境
+        python-version: ['3.9', '3.12']
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 安装依赖
+        run: python -m pip install flask requests
 
       - name: 运行测试
         run: python -m unittest discover -s tests
+
+      - name: 校验受管清单与仓库文件一致
+        run: python updater.py --validate-manifest
