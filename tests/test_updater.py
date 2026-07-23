@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -61,6 +62,9 @@ def free_port() -> int:
 
 
 def run_update(root: Path, archive: Path, version: str, port: int) -> subprocess.CompletedProcess:
+    # 更新器输出 UTF-8 中文;强制子进程用 UTF-8 并以 UTF-8 解码,
+    # 否则在中文 Windows 上父进程按 GBK 解码会让 reader 线程崩溃、stdout 变 None。
+    env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
     return subprocess.run(
         [
             sys.executable,
@@ -76,6 +80,9 @@ def run_update(root: Path, archive: Path, version: str, port: int) -> subprocess
         ],
         capture_output=True,
         text=True,
+        encoding='utf-8',
+        errors='replace',
+        env=env,
         timeout=20,
     )
 
