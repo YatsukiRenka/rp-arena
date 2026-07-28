@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
+import {computed, nextTick, onBeforeUnmount, ref} from 'vue'
 
 export type SelectValue = string | number | boolean
 
@@ -24,6 +24,8 @@ const emit = defineEmits<{'update:modelValue': [value: SelectValue]}>()
 let sequence = 0
 let typeaheadTimer: number | undefined
 let typeahead = ''
+let listenersAttached = false
+const scrollListenerOptions = {capture: true, passive: true} as const
 const generatedId = `app-select-${++sequence}`
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
@@ -87,6 +89,7 @@ function openMenu(direction?: 1 | -1): void {
   if (isDisabled.value) return
   if (!open.value) {
     open.value = true
+    attachGlobalListeners()
     const preferred = selectedIndex.value >= 0 && enabled(selectedIndex.value) ? selectedIndex.value : nextEnabled(direction === -1 ? 0 : -1, direction || 1)
     activeIndex.value = preferred
     void nextTick(() => { updatePosition(); syncActiveOption() })
@@ -98,6 +101,7 @@ function openMenu(direction?: 1 | -1): void {
 function closeMenu(refocus = false): void {
   open.value = false
   activeIndex.value = -1
+  detachGlobalListeners()
   if (refocus) void nextTick(() => trigger.value?.focus())
 }
 
@@ -146,16 +150,24 @@ function handleViewportChange(): void {
   if (open.value) updatePosition()
 }
 
-onMounted(() => {
-  document.addEventListener('pointerdown', handlePointerDown)
-  window.addEventListener('resize', handleViewportChange)
-  window.addEventListener('scroll', handleViewportChange, true)
-})
+function attachGlobalListeners(): void {
+  if (listenersAttached) return
+  listenersAttached = true
+  document.addEventListener('pointerdown', handlePointerDown, {passive: true})
+  window.addEventListener('resize', handleViewportChange, {passive: true})
+  window.addEventListener('scroll', handleViewportChange, scrollListenerOptions)
+}
 
-onBeforeUnmount(() => {
+function detachGlobalListeners(): void {
+  if (!listenersAttached) return
+  listenersAttached = false
   document.removeEventListener('pointerdown', handlePointerDown)
   window.removeEventListener('resize', handleViewportChange)
-  window.removeEventListener('scroll', handleViewportChange, true)
+  window.removeEventListener('scroll', handleViewportChange, scrollListenerOptions)
+}
+
+onBeforeUnmount(() => {
+  detachGlobalListeners()
   if (typeaheadTimer) window.clearTimeout(typeaheadTimer)
 })
 </script>

@@ -38,6 +38,43 @@ const state = reactive<ArenaState>({
   pendingUsers: {},
 })
 
+const STREAM_RENDER_INTERVAL_MS = 40
+const pendingStreamDeltas = new Map<string, string[]>()
+let streamFlushTimer: number | undefined
+
+function flushQueuedStreamDeltas(): void {
+  streamFlushTimer = undefined
+  for (const [id, chunks] of pendingStreamDeltas) {
+    pendingStreamDeltas.delete(id)
+    const stream = state.streams[id]
+    if (stream && chunks.length) stream.text += chunks.join('')
+  }
+}
+
+function queueStreamDelta(id: string, text: string): void {
+  if (!text || !state.streams[id]) return
+  const chunks = pendingStreamDeltas.get(id)
+  if (chunks) chunks.push(text)
+  else pendingStreamDeltas.set(id, [text])
+  if (streamFlushTimer === undefined) {
+    streamFlushTimer = window.setTimeout(
+      flushQueuedStreamDeltas,
+      STREAM_RENDER_INTERVAL_MS,
+    )
+  }
+}
+
+function flushPendingStream(id: string): void {
+  const chunks = pendingStreamDeltas.get(id)
+  pendingStreamDeltas.delete(id)
+  const stream = state.streams[id]
+  if (stream && chunks?.length) stream.text += chunks.join('')
+}
+
+function clearPendingStream(id: string): void {
+  pendingStreamDeltas.delete(id)
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -189,8 +226,8 @@ function stopSend(id: string): void {
   state.activeSends.get(id)?.abort()
 }
 
-async function fetchSessions(): Promise<Session[]> {
-  return getJson<Session[]>('/api/sessions')
+async function fetchSession(id: string): Promise<Session> {
+  return getJson<Session>(`/api/sessions/${encodeURIComponent(id)}`)
 }
 
 async function send(id: string, rawContent: string): Promise<boolean> {
@@ -208,19 +245,22 @@ async function send(id: string, rawContent: string): Promise<boolean> {
   let status: number | undefined
   try {
     status = await streamSession(id, content, controller.signal, event => {
-      if (event.t === 'd') state.streams[id].text += event.text
+      if (event.t === 'd') queueStreamDelta(id, event.text)
       else if (event.t === 'retry') {
         retries.push(`重试${event.n}: ${event.error}`)
         // 覆盖失败尝试的残留输出,避免与重试后的完整回复叠加显示
+        clearPendingStream(id)
         state.streams[id].text = `[重试${event.n}: ${event.error}]\n`
       } else if (event.t === 'e') fatal = event.error
       else if (event.t === 'done') {
+        clearPendingStream(id)
         doneOk = true
         doneMessage = event.message || null
       }
     })
   } catch (error) {
     if (controller.signal.aborted) {
+      flushPendingStream(id)
       state.streams[id].stopped = true
       state.streams[id].text += state.streams[id].text ? '\n\n[已停止生成]' : '[已停止生成]'
       state.deferredRefresh = false
@@ -247,9 +287,10 @@ async function send(id: string, rawContent: string): Promise<boolean> {
   }
 
   try {
-    const sessions = await fetchSessions()
+    clearPendingStream(id)
+    const session = await fetchSession(id)
     if (index >= 0) {
-      state.sessions[index] = sessions.find(session => session.id === id) || state.sessions[index]
+      state.sessions[index] = session
       const retryDetails = retries.length ? `\n${retries.join('\n')}` : ''
       state.sessions[index].err = `[失败] ${fatal}${retryDetails}`
     }
@@ -264,9 +305,9 @@ async function send(id: string, rawContent: string): Promise<boolean> {
 
 async function undo(id: string): Promise<void> {
   await postJson('/api/undo', {id})
-  const sessions = await fetchSessions()
+  const session = await fetchSession(id)
   const index = state.sessions.findIndex(session => session.id === id)
-  if (index >= 0) state.sessions[index] = sessions.find(session => session.id === id) || state.sessions[index]
+  if (index >= 0) state.sessions[index] = session
 }
 
 async function resetSession(id: string): Promise<void> {

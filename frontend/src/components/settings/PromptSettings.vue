@@ -157,7 +157,6 @@ async function preview(profile: PromptProfile): Promise<void> {
 
 <template>
   <div class="prompt-settings">
-    <p class="hint">提示词档案由框架文件、世界书、自定义提示词和替换规则组成。文件路径相对工具目录，点「编辑」直接改内容。</p>
     <div class="prompt-workspace">
       <aside class="prompt-sidebar" aria-label="提示词档案列表">
         <div class="prompt-sidebar__head">
@@ -165,7 +164,7 @@ async function preview(profile: PromptProfile): Promise<void> {
           <span class="hint">{{ config.prompts.length }} 个</span>
         </div>
         <div class="prompt-list" aria-label="选择要编辑的提示词档案">
-          <button v-for="profile in config.prompts" :key="profile.id" type="button" class="prompt-list__item" :class="{'is-selected': selectedPrompt?.id === profile.id}" :aria-pressed="selectedPrompt?.id === profile.id" @click="selectPrompt(profile)">
+          <button v-for="profile in config.prompts" :key="profile.id" type="button" class="prompt-list__item" :class="{'is-selected': selectedPrompt?.id === profile.id}" :aria-current="selectedPrompt?.id === profile.id ? 'true' : undefined" @click="selectPrompt(profile)">
             <span class="prompt-list__marker" aria-hidden="true" />
             <span class="prompt-list__copy">
               <strong>{{ profile.name || profile.id }}</strong>
@@ -196,6 +195,10 @@ async function preview(profile: PromptProfile): Promise<void> {
           </header>
 
           <div class="prompt-detail__body">
+            <div class="settings-note">
+              <strong>档案结构</strong>
+              <span>框架文件、世界书、自定义提示词和替换规则会共同组成最终 System；文件路径相对工具目录，点“编辑”可直接修改内容。</span>
+            </div>
             <section class="prompt-section" aria-labelledby="prompt-basic-heading">
               <div class="prompt-section__head">
                 <div>

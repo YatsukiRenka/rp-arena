@@ -11,10 +11,11 @@ import GeneralSettings from './settings/GeneralSettings.vue'
 import PromptSettings from './settings/PromptSettings.vue'
 import UsageSettings from './settings/UsageSettings.vue'
 
-const emit = defineEmits<{close: []; editFile: [path: string]}>()
+const emit = defineEmits<{close: [refreshRequired: boolean]; editFile: [path: string]}>()
 const selected = ref<SettingsTab>('ge')
 const visited = reactive(new Set<SettingsTab>(['ge']))
 const dialog = ref<HTMLElement | null>(null)
+let syncedConfigSignature = ''
 const tabs: {id: SettingsTab; label: string}[] = [
   {id: 'ge', label: '通用'}, {id: 'ch', label: '渠道'}, {id: 'pr', label: '提示词'}, {id: 'us', label: '用量统计'}, {id: 'ab', label: '关于'},
 ]
@@ -25,9 +26,17 @@ function select(tab: SettingsTab, focus = false): void {
   if (focus) nextTick(() => dialog.value?.querySelector<HTMLElement>(`#tab_${tab}`)?.focus())
 }
 
+function configSignature(): string {
+  return JSON.stringify(arena.state.config)
+}
+
+function requestClose(): void {
+  emit('close', configSignature() !== syncedConfigSignature)
+}
+
 function keydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
-    emit('close')
+    requestClose()
     return
   }
   const target = event.target as HTMLElement
@@ -49,11 +58,19 @@ function keydown(event: KeyboardEvent): void {
 }
 
 async function save(): Promise<void> {
-  try { await arena.saveConfig(); await arena.refresh(); notify('配置已保存', 'success') }
+  try {
+    await arena.saveConfig()
+    await arena.refresh()
+    syncedConfigSignature = configSignature()
+    notify('配置已保存', 'success')
+  }
   catch (error) { notify(`保存失败: ${error}`, 'error') }
 }
 
-onMounted(() => nextTick(() => dialog.value?.querySelector<HTMLElement>('.tab.on')?.focus()))
+onMounted(() => {
+  syncedConfigSignature = configSignature()
+  void nextTick(() => dialog.value?.querySelector<HTMLElement>('.tab.on')?.focus())
+})
 </script>
 
 <template>
@@ -61,13 +78,13 @@ onMounted(() => nextTick(() => dialog.value?.querySelector<HTMLElement>('.tab.on
     <div class="panel" data-dialog-scope="settings">
       <div class="tabs" role="tablist" aria-label="设置分类">
         <button v-for="tab in tabs" :id="`tab_${tab.id}`" :key="tab.id" type="button" class="tab" :class="{on: selected === tab.id}" role="tab" :aria-selected="selected === tab.id" :aria-controls="`t_${tab.id}`" :tabindex="selected === tab.id ? 0 : -1" @click="select(tab.id)">{{ tab.label }}</button>
-        <span class="tabs-spacer" /><button @click="save">保存配置</button><button class="sec" @click="emit('close')">关闭</button>
+        <span class="tabs-spacer" /><button @click="save">保存配置</button><button class="sec" @click="requestClose">关闭</button>
       </div>
-      <section v-if="visited.has('ge')" v-show="selected === 'ge'" id="t_ge" role="tabpanel" aria-labelledby="tab_ge"><GeneralSettings /></section>
-      <section v-if="visited.has('ch')" v-show="selected === 'ch'" id="t_ch" role="tabpanel" aria-labelledby="tab_ch"><ChannelSettings /></section>
-      <section v-if="visited.has('pr')" v-show="selected === 'pr'" id="t_pr" role="tabpanel" aria-labelledby="tab_pr"><PromptSettings @edit-file="emit('editFile', $event)" /></section>
-      <section v-if="visited.has('us')" v-show="selected === 'us'" id="t_us" role="tabpanel" aria-labelledby="tab_us"><UsageSettings /></section>
-      <section v-if="visited.has('ab')" v-show="selected === 'ab'" id="t_ab" role="tabpanel" aria-labelledby="tab_ab"><AboutSettings /></section>
+      <section v-if="visited.has('ge')" v-show="selected === 'ge'" id="t_ge" class="settings-tabpanel" role="tabpanel" aria-labelledby="tab_ge" tabindex="0"><GeneralSettings /></section>
+      <section v-if="visited.has('ch')" v-show="selected === 'ch'" id="t_ch" class="settings-tabpanel settings-tabpanel--workspace" role="tabpanel" aria-labelledby="tab_ch" tabindex="0"><ChannelSettings /></section>
+      <section v-if="visited.has('pr')" v-show="selected === 'pr'" id="t_pr" class="settings-tabpanel settings-tabpanel--workspace" role="tabpanel" aria-labelledby="tab_pr" tabindex="0"><PromptSettings @edit-file="emit('editFile', $event)" /></section>
+      <section v-if="visited.has('us')" v-show="selected === 'us'" id="t_us" class="settings-tabpanel" role="tabpanel" aria-labelledby="tab_us" tabindex="0"><UsageSettings /></section>
+      <section v-if="visited.has('ab')" v-show="selected === 'ab'" id="t_ab" class="settings-tabpanel" role="tabpanel" aria-labelledby="tab_ab" tabindex="0"><AboutSettings /></section>
     </div>
   </div>
 </template>

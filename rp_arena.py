@@ -34,7 +34,7 @@ from storage_location import (
 )
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.1.0-beta.9'
+APP_VERSION = '2.1.0'
 
 
 def _runtime_storage(*, frozen=None, executable=None, module_file=None,
@@ -2438,6 +2438,19 @@ def api_sessions():
         st = load_state(s['id'], profile)
         out.append({**s, 'messages': st['messages']})
     return jsonify(out)
+
+@app.get('/api/sessions/<path:sid>')
+def api_session(sid):
+    """只恢复指定卡片，避免单卡操作重新读取并传输全部会话历史。"""
+    with PROFILE_LOCK:
+        cfg = load_cfg()
+        try:
+            session = by_id(cfg['sessions'], sid)
+        except KeyError:
+            return jsonify({'ok': False, 'error': '会话不存在'}), 404
+        profile = cur_profile(cfg)
+        state = load_state(session['id'], profile)
+    return jsonify({**session, 'messages': state['messages']})
 
 @app.post('/api/send')
 def api_send():

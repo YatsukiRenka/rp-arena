@@ -11,7 +11,7 @@
  --warn:#ff453a;--warn-soft:rgba(255,69,58,.16);--live:#ff9f0a;--dash:rgba(255,255,255,.20);
  --overlay:rgba(0,0,0,.50);--err:#ff6961;--success:#30d158;--shadow:rgba(0,0,0,.48);
  --glass:rgba(25,28,36,.70);--glass-strong:rgba(18,21,28,.76);--glass-edge:rgba(255,255,255,.19);
- --radius-control:12px;--radius-card:20px;--radius-shell:22px;--radius-popover:18px;--radius-pill:999px;
+ --radius-control:10px;--radius-card:16px;--radius-shell:18px;--radius-popover:14px;--radius-pill:999px;
  --shell-max:1888px;--shell-gutter:16px;
  --scrollbar-size:10px;--scrollbar-thumb:rgba(235,235,245,.22);--scrollbar-thumb-hover:rgba(235,235,245,.46);--scrollbar-thumb-active:rgba(235,235,245,.66);
  --ease-out:cubic-bezier(.2,.8,.2,1);--ease-move:cubic-bezier(.32,.72,0,1);
@@ -58,7 +58,7 @@ select option,select optgroup{background:var(--panel-solid);color:var(--fg);font
 .app-select.open .app-select__chevron{transform:rotate(-135deg) translate(-1px,-1px)}
 .app-select.disabled{opacity:.48}
 .app-select__menu{position:fixed;z-index:92;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:4px;border:1px solid var(--glass-edge);border-radius:var(--radius-popover);background:var(--glass-strong);box-shadow:0 20px 60px var(--shadow);animation:select-menu-in .16s var(--ease-out);transform-origin:top left}
-.app-select__option{width:100%;min-height:34px;padding:8px 10px;border-radius:10px;background:transparent;color:var(--fg);font:500 13px/1.2 var(--font);text-align:left;justify-content:space-between;gap:16px;box-shadow:none}
+.app-select__option{width:100%;min-height:34px;padding:8px 10px;border-radius:8px;background:transparent;color:var(--fg);font:500 13px/1.2 var(--font);text-align:left;justify-content:space-between;gap:16px;box-shadow:none}
 .app-select__option:hover,.app-select__option.is-active{background:var(--accent);color:#fff}
 .app-select__option.is-selected:not(.is-active){background:var(--accent-soft);color:var(--accent)}
 .app-select__option:disabled{opacity:.4}
@@ -66,7 +66,7 @@ select option,select optgroup{background:var(--panel-solid);color:var(--fg);font
 @supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){.app-select__menu{-webkit-backdrop-filter:blur(28px) saturate(180%);backdrop-filter:blur(28px) saturate(180%)}}
 @keyframes select-menu-in{from{opacity:0}to{opacity:1}}
 ::placeholder{color:var(--tertiary)}
-button{min-height:36px;padding:7px 13px;border:0;border-radius:var(--radius-pill);display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--accent);color:var(--accent-fg);font:600 13px/1 var(--font);cursor:pointer;transition:background-color .15s var(--ease-out),color .15s var(--ease-out),transform .1s var(--ease-out),box-shadow .15s var(--ease-out)}
+button{min-height:36px;padding:7px 13px;border:0;border-radius:var(--radius-control);display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--accent);color:var(--accent-fg);font:600 13px/1 var(--font);cursor:pointer;transition:background-color .15s var(--ease-out),color .15s var(--ease-out),transform .1s var(--ease-out),box-shadow .15s var(--ease-out)}
 button:active{transform:scale(.97)}
 button.sec{background:transparent;color:var(--fg)}
 button.warn{background:var(--warn-soft);color:var(--warn)}

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import {computed, ref} from 'vue'
+import {computed, onBeforeUnmount, ref} from 'vue'
 
 import {estimateTokens, markdown, textLength} from '@/lib/markdown'
 import type {Message} from '@/types'
@@ -10,6 +10,9 @@ const props = defineProps<{message: Message; cardId: string}>()
 const copied = ref(false)
 const showMeta = ref(false)
 const metaTop = ref(52)
+let copyResetTimer: number | undefined
+
+const renderedMarkdown = computed(() => markdown(props.message.content))
 
 const tokenLabel = computed(() => {
   const usage = props.message.meta?.usage
@@ -52,7 +55,11 @@ async function copy(): Promise<void> {
     textarea.remove()
   }
   copied.value = true
-  window.setTimeout(() => { copied.value = false }, 800)
+  if (copyResetTimer !== undefined) window.clearTimeout(copyResetTimer)
+  copyResetTimer = window.setTimeout(() => {
+    copied.value = false
+    copyResetTimer = undefined
+  }, 800)
 }
 
 function toggleMeta(event: MouseEvent): void {
@@ -68,11 +75,15 @@ function toggleMeta(event: MouseEvent): void {
   }
   showMeta.value = true
 }
+
+onBeforeUnmount(() => {
+  if (copyResetTimer !== undefined) window.clearTimeout(copyResetTimer)
+})
 </script>
 
 <template>
   <div :class="message.role === 'user' ? 'u' : 'a'">
-    <div class="markdown" v-html="markdown(message.content)" />
+    <div class="markdown" v-html="renderedMarkdown" />
     <div class="mfoot">
       <button class="mcopy" title="复制原文" aria-label="复制这条消息" @click="copy"><span v-if="copied">✓</span><AppIcon v-else name="copy" /></button>
       <span style="flex:1" />

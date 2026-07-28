@@ -1,6 +1,6 @@
 # RP Arena 开发文档
 
-面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0-beta.9。
+面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0。
 
 ## 总体结构
 
@@ -35,17 +35,18 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | 用量账本 | 每次成功回复向 `usage/events.jsonl` 追加不含正文的事件(时间/方案/会话/渠道/模型/提示词/usage/耗时/估算);六渠道调用器统一口径:`in` = 非缓存输入+缓存创建+缓存命中(openai/gemini 遇中转附带 anthropic 式 cache_creation 时并入总输入)。`/api/usage` 返回 summary(请求数、输入、输出、缓存创建/命中、命中率=`cache_read/cache_known_input`,即只按返回缓存字段的请求计)与 `events` 逐条请求日志(新→旧,默认上限 500,`events_truncated` 报截断数);`POST /api/usage/reset` 清空账本并写 `usage/.reset.json` 标记,reconcile 补写只接受晚于重置时刻的记录;首次启动把旧 state 元数据幂等迁移,旧记录日期以 state 文件 mtime 近似;撤回/清除前先补写异常中断记录;方案重命名原子改写账本归属 |
 | 软件更新 | `/api/update/check` 仅在用户点击后读取 GitHub Release;默认读取最新正式版，用户在「关于」显式允许 Beta 后才读取正式/Beta 中版本最高的 Release，偏好保存在浏览器本地；版本比较遵循 SemVer，稳定版不会被带入 Beta。Python 启动版可由 `/api/update/apply` 下载源码 ZIP、核对大小/SHA256 后启动独立更新器；冻结 EXE 只显示 Release 链接，必须由新版 installer/portable 包升级，绝不能把源码 ZIP 应用到 EXE。 |
 | /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
-| 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
+| 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions(全部会话) · `/api/sessions/<id>`(单卡恢复,不存在返回 404) · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
 
 ## 前端（Vue 3 + TypeScript）
 
 - 边界：组件不直接散落 fetch；`frontend/src/api/client.ts` 统一 JSON 错误、POST 和 SSE 解码，`stores/arena.ts` 隐藏 Flask `/api/*`、活动请求、会话刷新和配置保存。后端 API 是前后端之间的稳定 seam。
-- 状态：`arena.state` 保存会话、配置、方案、活动发送、临时用户消息和流式文本；组件通过 store 方法执行 CRUD。活动发送期间刷新只更新配置与方案，会话刷新延后到流结束，避免覆盖流式 UI。
+- 状态：`arena.state` 保存会话、配置、方案、活动发送、临时用户消息和流式文本；组件通过 store 方法执行 CRUD。活动发送期间刷新只更新配置与方案，会话刷新延后到流结束，避免覆盖流式 UI；单卡失败恢复与撤回只读取 `/api/sessions/<id>`。
 - 消息：`lib/markdown.ts` 先安全转义再做轻量 Markdown（围栏/行内代码、标题、粗斜体、删除线、引用、列表、分隔线和 HTTP(S) 链接）；`MessageBubble.vue` 负责复制与 token/耗时明细。
-- 发送：`api/client.ts::streamSession` 处理 CRLF/LF SSE 分块；store 使用 `AbortController` 中止、处理 `d/retry/e/done` 事件，成功时直接采用 `done.message`，失败时回退刷新对应会话。
+- 发送：`api/client.ts::streamSession` 处理 CRLF/LF SSE 分块；store 使用 `AbortController` 中止、处理 `d/retry/e/done` 事件，并以 40ms 的共享刷新节拍合并跨卡增量，成功时直接采用 `done.message`，失败时回退刷新对应会话。各卡流式 Markdown 仍以 120ms 节拍呈现，但最终提交进入共享逐帧队列，每次只更新一张卡，并把下一帧留给黏底滚动后再处理下一张卡，避免群发时多张卡同时重建 Markdown DOM。
 - 组件：主页拆为 `AppHeader`、`SessionGrid`、`SessionCard`、`BroadcastDock`；设置按通用、渠道、提示词、用量和关于拆分。渠道/档案 id 重命名仍同步更新所有卡片引用；游戏卡与方案导入导出、文件编辑、提示词预览、模型测试和软件更新均保留。
-- 样式：现阶段继续复用 `static/css/{tokens,app,settings}.css`，由 Vite 汇总为单个 `static/dist/app.css`；组件保留既有 class 契约，视觉重构可在不碰 API/store 的情况下单独进行。
-- 响应式：`SessionGrid.vue` 通过 `ResizeObserver` 与视口高度计算列数和双行卡片高度；CSS 继续处理桌面、窄屏、触摸、减少动态、减少透明度和高对比度偏好。
+- 样式：现阶段继续复用 `static/css/{tokens,app,settings}.css`，由 Vite 汇总为单个 `static/dist/app.css`；组件保留既有 class 契约，视觉重构可在不碰 API/store 的情况下单独进行。圆角层级统一由 `--radius-control/card/shell/popover`（10/16/18/14px）管理；`--radius-pill` 只用于徽标、状态点等真正的胶囊/圆形语义。主页网格内容区与顶部、底部浮动栏共用 `--shell-max` 和 `--shell-gutter` 的水平边界。
+- 响应式：`SessionGrid.vue` 通过 `ResizeObserver` 缓存网格和群发栏尺寸，并结合视口高度计算列数和双行卡片高度；测得的群发栏高度还会写入网格 CSS 变量，使底部留白随多行群发输入同步增长并始终保留至少 28px 的内容间隔。CSS 继续处理桌面、窄屏、触摸、减少动态、减少透明度和高对比度偏好。
+- 长历史：每张卡初始只挂载最近 80 条消息；顶部“加载更早消息”每次再展开 80 条，并用展开前后的 `scrollHeight` 差保持当前阅读锚点。用户在流式期间上滚时，完成消息追加会同步扩大当前可见计数，使窗口起点与阅读内容不前移；仍在底部时则维持固定窗口并继续跟随。此窗口只影响 DOM 呈现，store 和服务端仍保留完整历史，发送、撤回、导出不截断数据。
 
 ## 更新器(updater.py)
 
@@ -89,6 +90,23 @@ tsconfig*.json             # 浏览器源码与 Vite 配置类型检查
 ```
 
 开发环境先运行 Python 后端，再运行 `npm install`（后续使用 `npm ci`）与 `npm run dev`，访问 Vite 输出的 `http://127.0.0.1:5173`；可用 `VITE_BACKEND_TARGET` 覆盖默认代理目标 `http://127.0.0.1:7860`。提交前运行 `npm run typecheck` 与 `npm run build`，并提交更新后的固定名 dist；CI 会重新构建并以 `git diff --exit-code -- static/dist` 检查可复现性。新增或删除任何非 `.github` 的受管源码/产物都必须同步更新 `update_manifest.json`。
+
+流式与前端性能门禁位于 `tests/perf_stream_gate.mjs`。先在 7860 启动当前生产构建，再用独立用户目录启动 Chromium，附加 `--remote-debugging-port=9236` 并打开该页面，然后运行 `npm run perf:stream`（端口或页面不同时可追加 `-- <调试端口> <页面 URL>`）。门禁不会调用真实模型或写入真实回复：它会临时拦截浏览器 fetch，检查 3 卡×200 条合成历史首屏只挂载 80 条、展开到 160 条以及流完成追加时锚点误差均不超过 2px；在 1920px 宽度检查主页网格与顶部/底部栏四边误差不超过 1px、群发栏扩展后内容间隔不少于 28px及圆角令牌；在 1440×900、4× CPU 下检查单卡 240 个片段/9,360 字的布局次数≤80、主线程任务≤2,000ms、P95 帧间隔≤50ms、rAF 样本数≥30、主动发送重新跟随和跨轮无旧文本；另以 3 卡各 120 个片段的群发场景强制 P95≤50ms、rAF 样本数≥30及最终 Markdown 内容完整。结束时门禁恢复 CPU 限速并清除设备视口覆盖。
+
+## 审查记录规范（强制）
+
+仓库根目录的 `review/` 是项目的持久审查档案。以下规则适用于人类开发者、任何模型、AI Agent、子代理和自动化工具；聊天回复、临时日志或外部会话记录不能代替仓库内归档。
+
+1. 每次正式的代码、完整项目、性能、安全、架构、UI/UX、可访问性、依赖或发布审查，都必须在 `review/` 新建一份 Markdown，记录过程和结果后才能声明审查完成。
+2. 一次审查只归档一份主记录。多个子代理参与时，由主审查者把各探索轨、复核证据和最终判断合并到同一文件，不为每个子代理制造互相割裂的报告。
+3. 文件名使用 `YYYY-MM-DD_HHmm_<版本或unreleased>_<范围>-review.md`；时间统一记录为 `Asia/Hong_Kong`（UTC+08:00）的 ISO 8601 时间。文件正文必须再次注明审查日期、开始/结束或量化窗口、归档时间和应用版本。
+4. 审查记录至少包含：审查类型与范围、非目标、分支、完整 commit、远端同步状态、版本号、审查开始前的 worktree 状态、执行者/Agent 组织方式、方法与命令或工具、运行环境、逐步过程、分级发现、`file:line` 或等价证据、量化结果、限制与不确定性、修复建议、验证/验收标准，以及审查是否修改了源码或用户数据。
+5. 必须明确本次是“完整当前快照审查”还是“固定基点差异审查”。用户要求完整审查时，应检查当前分支、远端、历史结论和 worktree，并覆盖约定范围内的完整实现，禁止只查看相对 `main` 的变更项。
+6. 运行时实验必须写清样本、次数、缓存、视口、CPU/GPU 条件和数据来源；合成数据、推断、条件性风险与真实测量必须分开。涉及模型费用、外部写入或破坏性操作时，继续遵守相应授权边界。
+7. 报告不得记录 API key、访问令牌、完整敏感配置、私人消息正文或其他秘密。必须对日志和截图做脱敏；测试使用合成数据时要明确标注。
+8. 历史记录不可静默覆盖或回写成“从未发生”。复审、修正或验证修复应新建文件，并链接前一份报告；原报告只允许修复不改变结论的明显排版或失效链接。
+9. `review/` 下的报告是受管项目文件。新增报告必须同步加入 `update_manifest.json`，提交前运行清单校验与 `git diff --check`，保证源码归档、Release 和更新包不丢失审查历史。
+10. 若审查因权限、环境、设备或用户输入而无法完成，仍应保存当前过程、已确认事实、阻塞点和未验证项，并把状态标为“未完成/受阻”，不得把部分结果表述为完整结论。
 
 ## 配置字段速查
 

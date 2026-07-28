@@ -161,7 +161,6 @@ function setChannelType(channel: Channel, value: SelectValue): void {
 
 <template>
   <div class="channel-settings">
-    <p class="hint">六类渠道均按官方协议调用：OpenAI、Anthropic、Gemini、Deepseek、GLM 与 OpenAI 兼容。前五类会预填官方端点；切换类型时，已填写的自定义端点不会被覆盖。</p>
     <div class="channel-workspace">
       <aside class="channel-sidebar" aria-label="渠道列表">
         <div class="channel-sidebar__head">
@@ -169,7 +168,7 @@ function setChannelType(channel: Channel, value: SelectValue): void {
           <span class="hint">{{ config.channels.length }} 个</span>
         </div>
         <div class="channel-list" aria-label="选择要配置的渠道">
-          <button v-for="channel in config.channels" :key="channel.id" type="button" class="channel-list__item" :class="{'is-selected': selectedChannel?.id === channel.id}" :aria-pressed="selectedChannel?.id === channel.id" @click="selectChannel(channel)">
+          <button v-for="channel in config.channels" :key="channel.id" type="button" class="channel-list__item" :class="{'is-selected': selectedChannel?.id === channel.id}" :aria-current="selectedChannel?.id === channel.id ? 'true' : undefined" @click="selectChannel(channel)">
             <span class="channel-list__marker" aria-hidden="true" />
             <span class="channel-list__copy">
               <strong>{{ channel.name || channel.id }}</strong>
@@ -196,6 +195,10 @@ function setChannelType(channel: Channel, value: SelectValue): void {
           </header>
 
           <div class="channel-detail__body">
+            <div class="settings-note">
+              <strong>协议与端点</strong>
+              <span>六类渠道均按官方协议调用；前五类会预填官方端点。切换类型时，已经填写的自定义端点不会被覆盖。</span>
+            </div>
             <section class="channel-section" aria-labelledby="channel-basic-heading">
               <div class="channel-section__head">
                 <div>
@@ -238,7 +241,7 @@ function setChannelType(channel: Channel, value: SelectValue): void {
                   <span>{{ model }}</span><span class="st" :class="statusFor(selectedChannel, model)?.kind">{{ statusFor(selectedChannel, model)?.text }}</span>
                   <label v-if="selectedChannel.type === 'anthropic' && model.includes('[1m]')" class="fx hint" title="模型名自带 [1m]，恒开"><input type="checkbox" checked disabled> 1m</label>
                   <label v-else-if="selectedChannel.type === 'anthropic'" class="fx" title="为该模型附带 1M 上下文 beta 头"><input type="checkbox" :checked="selectedChannel.ctx1m?.[model]" @change="toggleContext(selectedChannel, model, ($event.target as HTMLInputElement).checked)"> 1m</label>
-                  <button class="sec fx" type="button" @click="testModel(selectedChannel, model)">测试</button><button class="warn fx" type="button" @click="selectedChannel.models.splice(modelIndex, 1)">删</button>
+                  <button class="sec fx" type="button" :aria-label="`测试模型 ${model}`" @click="testModel(selectedChannel, model)">测试</button><button class="warn fx" type="button" :aria-label="`删除模型 ${model}`" @click="selectedChannel.models.splice(modelIndex, 1)">删</button>
                 </div>
               </div>
               <div class="channel-model-add"><input v-model="addModels[selectedChannel.id]" placeholder="模型名，手动添加" @keydown.enter.prevent="addModel(selectedChannel)"><button class="sec" type="button" @click="addModel(selectedChannel)">添加</button></div>

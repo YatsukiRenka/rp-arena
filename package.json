@@ -1,12 +1,13 @@
 {
   "name": "rp-arena-frontend",
   "private": true,
-  "version": "2.1.0-beta.9",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json",
     "build": "npm run typecheck && vite build",
+    "perf:stream": "node tests/perf_stream_gate.mjs",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {

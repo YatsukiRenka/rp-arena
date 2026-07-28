@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import {computed, nextTick, onMounted, reactive, ref, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue'
 
 import {markdown} from '@/lib/markdown'
+import {cancelStreamRender, queueStreamRender} from '@/lib/streamRenderQueue'
 import type {
   AnthropicEffort,
   AnthropicThinking,
@@ -27,6 +28,8 @@ import AppSelect, {type SelectValue} from './AppSelect.vue'
 import MessageBubble from './MessageBubble.vue'
 
 type CardAction = 'reset' | 'remove'
+const STREAM_MARKDOWN_INTERVAL_MS = 120
+const MESSAGE_WINDOW_SIZE = 80
 
 const props = defineProps<{
   session: Session
@@ -51,6 +54,18 @@ const emit = defineEmits<{
 const draft = ref('')
 const composer = ref<HTMLTextAreaElement | null>(null)
 const history = ref<HTMLElement | null>(null)
+const streamRenderText = ref('')
+const streamMarkdown = computed(() => markdown(streamRenderText.value))
+const visibleMessageCount = ref(MESSAGE_WINDOW_SIZE)
+const visibleMessageStart = computed(() => Math.max(
+  0,
+  props.session.messages.length - visibleMessageCount.value,
+))
+const visibleMessages = computed(() => props.session.messages.slice(visibleMessageStart.value))
+const hiddenMessageCount = computed(() => visibleMessageStart.value)
+let followTail = true
+let scrollFrame: number | undefined
+let streamMarkdownTimer: number | undefined
 const paramsOpen = ref(false)
 const paramsPanel = ref<HTMLElement | null>(null)
 const paramsTrigger = ref<HTMLButtonElement | null>(null)
@@ -447,14 +462,107 @@ function saveParams(): void {
   closeParams()
 }
 
-function scrollBottom(): void {
-  nextTick(() => {
-    if (history.value) history.value.scrollTop = history.value.scrollHeight
+function updateScrollIntent(): void {
+  const element = history.value
+  if (!element) return
+  followTail = element.scrollHeight - element.scrollTop - element.clientHeight <= 48
+}
+
+async function loadOlderMessages(): Promise<void> {
+  const element = history.value
+  if (!element || visibleMessageStart.value === 0) return
+  const previousHeight = element.scrollHeight
+  const previousTop = element.scrollTop
+  visibleMessageCount.value = Math.min(
+    props.session.messages.length,
+    visibleMessageCount.value + MESSAGE_WINDOW_SIZE,
+  )
+  await nextTick()
+  element.scrollTop = previousTop + element.scrollHeight - previousHeight
+  followTail = false
+}
+
+function scrollBottom(force = false): void {
+  if ((!force && !followTail) || scrollFrame !== undefined) return
+  scrollFrame = window.requestAnimationFrame(() => {
+    scrollFrame = undefined
+    const element = history.value
+    if (!element || (!force && !followTail)) return
+    element.scrollTop = element.scrollHeight
+    followTail = true
   })
 }
 
-watch(() => [props.session.messages.length, props.stream?.text], scrollBottom)
-onMounted(scrollBottom)
+function scheduleStreamMarkdown(): void {
+  if (streamMarkdownTimer !== undefined) return
+  streamMarkdownTimer = window.setTimeout(() => {
+    streamMarkdownTimer = undefined
+    queueStreamRender(commitStreamMarkdown)
+  }, STREAM_MARKDOWN_INTERVAL_MS)
+}
+
+function commitStreamMarkdown(): void {
+  streamRenderText.value = props.stream?.text || ''
+}
+
+function syncStreamMarkdown(text: string | undefined): void {
+  if (text) {
+    scheduleStreamMarkdown()
+    return
+  }
+  if (streamMarkdownTimer !== undefined) {
+    window.clearTimeout(streamMarkdownTimer)
+    streamMarkdownTimer = undefined
+  }
+  cancelStreamRender(commitStreamMarkdown)
+  streamRenderText.value = ''
+}
+
+watch(() => props.stream?.text, syncStreamMarkdown, {immediate: true})
+watch(
+  () => props.session,
+  () => {
+    visibleMessageCount.value = MESSAGE_WINDOW_SIZE
+    followTail = true
+    scrollBottom(true)
+  },
+  {flush: 'post'},
+)
+watch(
+  () => props.session.messages.length,
+  (length, previousLength) => {
+    if (previousLength === undefined) return
+    const delta = length - previousLength
+    if (delta < 0) {
+      visibleMessageCount.value = MESSAGE_WINDOW_SIZE
+    } else if (delta > 0 && !followTail) {
+      visibleMessageCount.value = Math.min(
+        length,
+        visibleMessageCount.value + delta,
+      )
+    }
+  },
+)
+watch(
+  () => props.pendingUser,
+  value => {
+    if (!value) return
+    followTail = true
+    scrollBottom(true)
+  },
+  {flush: 'post'},
+)
+watch(
+  [() => props.session.messages.length, streamRenderText],
+  () => scrollBottom(),
+  {flush: 'post'},
+)
+onMounted(() => scrollBottom(true))
+onBeforeUnmount(() => {
+  if (scrollFrame !== undefined) window.cancelAnimationFrame(scrollFrame)
+  if (streamMarkdownTimer !== undefined) window.clearTimeout(streamMarkdownTimer)
+  cancelStreamRender(commitStreamMarkdown)
+})
 </script>
 
 <template>
@@ -474,10 +582,15 @@ onMounted(scrollBottom)
       </div>
     </div>
 
-    <div :id="`h_${session.id}`" ref="history" class="hist" :aria-label="`会话 #${session.id} 消息记录`">
-      <MessageBubble v-for="(message, messageIndex) in session.messages" :key="`${messageIndex}-${message.role}`" :message="message" :card-id="session.id" />
+    <div :id="`h_${session.id}`" ref="history" class="hist" :aria-label="`会话 #${session.id} 消息记录`" @scroll.passive="updateScrollIntent">
+      <div v-if="hiddenMessageCount" class="history-window-control">
+        <button type="button" class="sec history-load-older" :aria-label="`加载会话 #${session.id} 更早的消息，尚有 ${hiddenMessageCount} 条`" @click="loadOlderMessages">
+          加载更早消息（{{ hiddenMessageCount }}）
+        </button>
+      </div>
+      <MessageBubble v-for="(message, messageIndex) in visibleMessages" :key="`${visibleMessageStart + messageIndex}-${message.role}`" :message="message" :card-id="session.id" />
       <MessageBubble v-if="pendingUser" :message="{role: 'user', content: pendingUser}" :card-id="session.id" />
-      <div v-if="stream" class="a live" :class="{stopped: stream.stopped}" aria-live="polite"><div class="markdown" v-html="markdown(stream.text)" /></div>
+      <div v-if="stream" class="a live" :class="{stopped: stream.stopped}" aria-live="polite"><div class="markdown" v-html="streamMarkdown" /></div>
       <div v-if="!session.messages.length && !pendingUser && !session.err" class="empty-history"><AppIcon name="bubble" /><b>等待第一条消息</b><span>独立输入，或使用页面底部群发与全部模型同时开始。</span></div>
       <div v-if="session.err" class="a err">{{ session.err }}</div>
     </div>

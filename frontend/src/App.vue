@@ -33,9 +33,9 @@ async function openSettings(): Promise<void> {
   } catch (error) { notify(`设置加载失败: ${error}`, 'error') }
 }
 
-function closeSettings(): void {
+function closeSettings(refreshRequired = true): void {
   settingsOpen.value = false
-  void arena.refresh()
+  if (refreshRequired) void arena.refresh()
   const target = settingsReturnFocus
   settingsReturnFocus = null
   void nextTick(() => { if (target?.isConnected) target.focus() })

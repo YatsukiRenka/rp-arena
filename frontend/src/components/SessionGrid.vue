@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import {computed, onBeforeUnmount, onMounted, ref} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
 
 import {notify} from '@/composables/appFeedback'
 import {arena} from '@/stores/arena'
@@ -10,7 +10,11 @@ import SessionCard from './SessionCard.vue'
 const grid = ref<HTMLElement | null>(null)
 const width = ref(window.innerWidth)
 const viewportHeight = ref(window.innerHeight)
-let observer: ResizeObserver | null = null
+const dockHeight = ref(62)
+let dockElement: HTMLElement | null = null
+let gridObserver: ResizeObserver | null = null
+let dockObserver: ResizeObserver | null = null
+let mounted = false
 
 const config = computed(() => arena.state.config)
 const itemCount = computed(() => Math.max(1, arena.state.sessions.length + 1))
@@ -26,15 +30,21 @@ const columns = computed(() => {
 const cardHeight = computed(() => {
   const preferred = config.value?.ui?.card_height || 540
   if (width.value < 744) return preferred
-  const dock = document.querySelector('.broadcast-dock') as HTMLElement | null
-  const dockHeight = Math.max(dock?.offsetHeight || 0, 62)
-  const twoRowFit = Math.floor((viewportHeight.value - dockHeight - 52) / 2)
+  const twoRowFit = Math.floor((viewportHeight.value - dockHeight.value - 52) / 2)
   return Math.max(220, Math.min(preferred, twoRowFit))
 })
+const gridStyle = computed(() => ({
+  gridTemplateColumns: `repeat(${columns.value}, minmax(0, 1fr))`,
+  '--broadcast-dock-height': `${dockHeight.value}px`,
+}))
 
 function measure(): void {
   width.value = grid.value?.clientWidth || window.innerWidth
   viewportHeight.value = window.innerHeight
+}
+
+function updateDockHeight(): void {
+  dockHeight.value = Math.max(dockElement?.offsetHeight || 0, 62)
 }
 
 async function add(): Promise<void> {
@@ -54,21 +64,33 @@ async function remove(id: string): Promise<void> {
 }
 
 onMounted(() => {
-  observer = new ResizeObserver(measure)
-  if (grid.value) observer.observe(grid.value)
-  window.addEventListener('resize', measure)
+  mounted = true
+  gridObserver = new ResizeObserver(measure)
+  if (grid.value) gridObserver.observe(grid.value)
+  window.addEventListener('resize', measure, {passive: true})
   measure()
+  void nextTick(() => {
+    if (!mounted) return
+    dockElement = document.querySelector<HTMLElement>('.broadcast-dock')
+    updateDockHeight()
+    if (dockElement) {
+      dockObserver = new ResizeObserver(updateDockHeight)
+      dockObserver.observe(dockElement)
+    }
+  })
 })
 
 onBeforeUnmount(() => {
-  observer?.disconnect()
+  mounted = false
+  gridObserver?.disconnect()
+  dockObserver?.disconnect()
   window.removeEventListener('resize', measure)
 })
 </script>
 
 <template>
   <main class="workspace">
-    <div v-if="config" id="grid" ref="grid" :style="{gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`}">
+    <div v-if="config" id="grid" ref="grid" :style="gridStyle">
       <SessionCard
         v-for="(session, index) in arena.state.sessions"
         :key="session.id"
