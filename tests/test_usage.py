@@ -369,6 +369,39 @@ class ProtocolCacheUsageTests(unittest.TestCase):
         self.assertEqual(payload['reasoning'], {'effort': 'high'})
         self.assertNotIn('stream_options', payload)
 
+    @mock.patch.object(rp_arena.requests, 'post')
+    def test_openai_incomplete_stream_rejects_partial_output(self, post):
+        post.return_value = FakeResponse(events=[
+            {'type': 'response.output_text.delta', 'delta': 'partial'},
+            {
+                'type': 'response.incomplete',
+                'response': {
+                    'status': 'incomplete',
+                    'incomplete_details': {'reason': 'max_output_tokens'},
+                },
+            },
+        ])
+
+        with self.assertRaisesRegex(RuntimeError, 'max_output_tokens'):
+            list(rp_arena.call_openai(
+                self.channel, 'model', {}, 'system',
+                [{'role': 'user', 'content': 'hello'}], True,
+            ))
+
+    @mock.patch.object(rp_arena.requests, 'post')
+    def test_openai_incomplete_response_rejects_partial_output(self, post):
+        post.return_value = FakeResponse(payload={
+            'status': 'incomplete',
+            'output_text': 'partial',
+            'incomplete_details': {'reason': 'content_filter'},
+        })
+
+        with self.assertRaisesRegex(RuntimeError, 'content_filter'):
+            list(rp_arena.call_openai(
+                self.channel, 'model', {}, 'system',
+                [{'role': 'user', 'content': 'hello'}], False,
+            ))
+
     def test_openai_relay_cache_creation_added_to_total_input(self):
         usage = rp_arena._openai_usage({
             'prompt_tokens': 100,

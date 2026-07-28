@@ -23,7 +23,7 @@ import argparse, csv, datetime as dt, hashlib, io, ipaddress, json, os, re, shut
 import zipfile
 import logging
 from logging.handlers import RotatingFileHandler
-from flask import Flask, request, jsonify, Response, send_file, render_template
+from flask import Flask, request, jsonify, Response, send_file, render_template, g
 import requests
 from storage_location import (
     StorageLocationError,
@@ -34,7 +34,7 @@ from storage_location import (
 )
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.1.0-beta.7'
+APP_VERSION = '2.1.0-beta.8'
 
 
 def _runtime_storage(*, frozen=None, executable=None, module_file=None,
@@ -158,12 +158,15 @@ def visible_stream_text(text):
     return text
 
 CFG_LOCK = threading.Lock()
+PROFILE_LOCK = threading.RLock()
 USAGE_LOCK = threading.RLock()
 UPDATE_LOCK = threading.Lock()
 STORAGE_LOCK = threading.Lock()
 STORAGE_PICKER_LOCK = threading.Lock()
 UPDATE_BUSY = False
 STORAGE_MIGRATION_PENDING = False
+STORAGE_ACTIVE_WRITES = 0
+ACTIVE_SEND_PROFILES = {}
 CC_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
 # 2.1.0-beta.3 以前所有协议共用这一组档位。保留它仅用于读取已经
 # 保存的旧会话；新会话参数由各厂商自己的字段表达，不能再互相映射。
@@ -235,6 +238,87 @@ def _host_only(raw):
         return raw[1:end] if end != -1 else raw[1:]
     return raw.rsplit(':', 1)[0] if ':' in raw else raw
 
+
+_STORAGE_WRITEFUL_GET_ENDPOINTS = frozenset({
+    'api_usage',
+    'api_profiles_export',
+    'api_sessions',
+    'api_export',
+})
+
+
+def _request_writes_storage():
+    if request.method == 'OPTIONS':
+        return False
+    return (request.method not in ('GET', 'HEAD')
+            or request.endpoint in _STORAGE_WRITEFUL_GET_ENDPOINTS)
+
+
+def _begin_storage_write():
+    """在迁移闸门内登记一次写活动；迁移冻结后拒绝新活动。"""
+    global STORAGE_ACTIVE_WRITES
+    with STORAGE_LOCK:
+        if STORAGE_MIGRATION_PENDING:
+            return False
+        STORAGE_ACTIVE_WRITES += 1
+        return True
+
+
+def _finish_storage_write():
+    global STORAGE_ACTIVE_WRITES
+    with STORAGE_LOCK:
+        if STORAGE_ACTIVE_WRITES:
+            STORAGE_ACTIVE_WRITES -= 1
+
+
+def _release_request_storage_write():
+    if getattr(g, 'storage_write_active', False):
+        g.storage_write_active = False
+        _finish_storage_write()
+
+
+def _transfer_storage_write():
+    """把请求期写活动转交给流式响应，直到迭代结束或连接关闭。"""
+    active = bool(getattr(g, 'storage_write_active', False))
+    if active:
+        g.storage_write_active = False
+    released = False
+    release_lock = threading.Lock()
+
+    def release():
+        nonlocal released
+        with release_lock:
+            if released or not active:
+                return
+            released = True
+        _finish_storage_write()
+
+    return release
+
+
+def _begin_profile_send(profile):
+    """登记方案上的生成活动，并返回可重复调用的释放函数。"""
+    with PROFILE_LOCK:
+        ACTIVE_SEND_PROFILES[profile] = ACTIVE_SEND_PROFILES.get(profile, 0) + 1
+    released = False
+    release_lock = threading.Lock()
+
+    def release():
+        nonlocal released
+        with release_lock:
+            if released:
+                return
+            released = True
+        with PROFILE_LOCK:
+            remaining = ACTIVE_SEND_PROFILES.get(profile, 0) - 1
+            if remaining > 0:
+                ACTIVE_SEND_PROFILES[profile] = remaining
+            else:
+                ACTIVE_SEND_PROFILES.pop(profile, None)
+
+    return release
+
+
 @app.before_request
 def _guard_host_header():
     """反 DNS 重绑定:只接受回环名或 IP 字面量的 Host,拒绝任意外部域名指向本机。"""
@@ -244,12 +328,27 @@ def _guard_host_header():
             ipaddress.ip_address(host)
         except ValueError:
             return jsonify({'ok': False, 'error': 'Host 头不被允许'}), 403
-    if STORAGE_MIGRATION_PENDING and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+    if request.endpoint != 'api_storage_move' and _request_writes_storage():
+        if _begin_storage_write():
+            g.storage_write_active = True
+            return None
         return jsonify({
             'ok': False,
             'error': '本地数据已迁移，请关闭并重新打开 RP Arena 后继续操作',
         }), 409
     return None
+
+
+@app.after_request
+def _close_request_storage_write(response):
+    _release_request_storage_write()
+    return response
+
+
+@app.teardown_request
+def _close_failed_request_storage_write(_error):
+    _release_request_storage_write()
+
 
 # ---------- 提示词组装 ----------
 
@@ -526,6 +625,20 @@ class UpstreamHTTPError(RuntimeError):
         super().__init__(f'HTTP {status}: {str(text)[:300]}')
         self.status = int(status)
 
+
+class UpstreamTerminalError(RuntimeError):
+    """上游明确结束为失败/未完成；重试会重复消耗 token，必须原样终止。"""
+
+
+def _openai_terminal_error(response, status):
+    details = response.get('error') or response.get('incomplete_details') or {}
+    if isinstance(details, dict):
+        message = details.get('message') or details.get('reason') or details.get('type')
+    else:
+        message = str(details)
+    return UpstreamTerminalError(message or f'OpenAI response status: {status}')
+
+
 def _raise_http(response):
     raise UpstreamHTTPError(response.status_code, response.text)
 
@@ -580,10 +693,11 @@ def call_openai(ch, model, params, system, messages, stream):
                     if raw_usage:
                         usage = _openai_usage(raw_usage)
                         _debug_usage('openai', ch.get('id', ''), model, raw_usage, usage)
-                    if event_type == 'response.failed':
-                        error = response.get('error') or d.get('error') or {}
-                        message = error.get('message') if isinstance(error, dict) else str(error)
-                        raise RuntimeError(message or 'OpenAI Responses API request failed')
+                    if event_type in ('response.incomplete', 'response.failed'):
+                        if not response.get('error') and d.get('error'):
+                            response = {**response, 'error': d.get('error')}
+                        status = 'incomplete' if event_type == 'response.incomplete' else 'failed'
+                        raise _openai_terminal_error(response, status)
             if usage:
                 yield {'usage': usage}
 
@@ -593,11 +707,10 @@ def call_openai(ch, model, params, system, messages, stream):
     if r.status_code != 200:
         _raise_http(r)
     response = r.json()
+    status = response.get('status')
+    if status in ('failed', 'incomplete'):
+        raise _openai_terminal_error(response, status)
     content = _response_output_text(response)
-    if not content and response.get('status') in ('failed', 'incomplete'):
-        error = response.get('error') or response.get('incomplete_details') or {}
-        message = error.get('message') if isinstance(error, dict) else str(error)
-        raise RuntimeError(message or f"OpenAI response status: {response.get('status')}")
     out = [content]
     raw_usage = response.get('usage')
     if raw_usage:
@@ -1904,6 +2017,8 @@ def api_storage_move():
     with STORAGE_LOCK:
         if STORAGE_MIGRATION_PENDING:
             return jsonify({'ok': False, 'error': '本地数据已迁移，请先重启 RP Arena'}), 409
+        if STORAGE_ACTIVE_WRITES:
+            return jsonify({'ok': False, 'error': '请等待所有写入请求完成后再迁移本地数据'}), 409
         if UPDATE_BUSY:
             return jsonify({'ok': False, 'error': '软件更新正在进行，暂时不能迁移本地数据'}), 409
         if any(lock.locked() for lock in LOCKS.values()):
@@ -2048,13 +2163,18 @@ def api_profiles_export():
 
 @app.post('/api/profiles')
 def api_profiles_act():
-    d = _json_body()
+    with PROFILE_LOCK:
+        with CFG_LOCK:
+            return _api_profiles_act_locked(_json_body())
+
+
+def _api_profiles_act_locked(d):
     act, name = d.get('action'), safe_name(d.get('name'))
     cfg = load_cfg()
     cur = cur_profile(cfg)
     if act == 'save':      # 当前配置另存为 name 并切换过去
         cfg['profile'] = name
-        save_cfg(cfg)
+        _save_cfg_locked(cfg)
         snapshot(cfg)
         LOG.info(f'profile save-as {name}')
         return jsonify({'ok': True})
@@ -2063,7 +2183,7 @@ def api_profiles_act():
         new = {'profile': name, 'port': cfg.get('port', 7860), 'ui': cfg.get('ui', {}),
                'log_level': normalize_log_level(cfg.get('log_level')),
                'channels': cfg.get('channels', []), 'prompts': [], 'sessions': []}
-        save_cfg(new)
+        _save_cfg_locked(new)
         apply_log_level(new['log_level'])
         snapshot(new)
         LOG.info(f'profile new {name}')
@@ -2079,7 +2199,7 @@ def api_profiles_act():
             new = json.load(handle)
         new['profile'] = name
         new['log_level'] = normalize_log_level(new.get('log_level'))
-        save_cfg(new)
+        _save_cfg_locked(new)
         apply_log_level(new['log_level'])
         LOG.info(f'profile load {name}')
         return jsonify({'ok': True})
@@ -2113,24 +2233,87 @@ def api_profiles_act():
             return jsonify({'ok': False, 'error': f'方案 {old} 不存在'})
         if name == old:
             return jsonify({'ok': True})
+        if ACTIVE_SEND_PROFILES.get(old):
+            return jsonify({'ok': False, 'error': f'方案 {old} 正在生成回复，暂时不能重命名'}), 409
         if name == cur or os.path.exists(prof_path(name)):
             return jsonify({'ok': False, 'error': f'方案 {name} 已存在'})
+        sd_old, sd_new = os.path.join(STATE_DIR, old), os.path.join(STATE_DIR, name)
+        if os.path.exists(sd_new):
+            return jsonify({
+                'ok': False,
+                'error': f'方案 {name} 仍有保留的会话历史，不能用作重命名目标',
+            }), 409
         if os.path.exists(prof_path(old)):
             with open(prof_path(old), encoding='utf-8') as handle:
                 pc = json.load(handle)
         else:
             pc = dict(cfg)
         pc['profile'] = name
-        _atomic_write_json(prof_path(name), pc)
-        if os.path.exists(prof_path(old)):
-            os.remove(prof_path(old))
-        sd_old, sd_new = os.path.join(STATE_DIR, old), os.path.join(STATE_DIR, name)
-        if os.path.isdir(sd_old) and not os.path.exists(sd_new):
-            os.replace(sd_old, sd_new)
-        if old == cur:
-            cfg['profile'] = name
-            save_cfg(cfg)
-        rename_usage_profile(old, name)
+        old_profile_path = prof_path(old)
+        new_profile_path = prof_path(name)
+        old_snapshot_exists = os.path.exists(old_profile_path)
+        original_cfg = dict(cfg)
+        new_snapshot_written = False
+        state_moved = False
+        config_changed = False
+        usage_needs_change = False
+        usage_written = False
+        with USAGE_LOCK:
+            ensure_usage_ledger(reconcile=True)
+            original_usage = _read_usage_events_locked()
+            renamed_usage = [dict(event) for event in original_usage]
+            for event in renamed_usage:
+                if safe_name(event.get('profile')) == old:
+                    event['profile'] = name
+                    usage_needs_change = True
+            try:
+                # 旧快照最后才删除；此前任一步失败都能从仍存在的旧方案回滚。
+                _atomic_write_json(new_profile_path, pc)
+                new_snapshot_written = True
+                if os.path.isdir(sd_old):
+                    os.replace(sd_old, sd_new)
+                    state_moved = True
+                if old == cur:
+                    renamed_cfg = dict(cfg)
+                    renamed_cfg['profile'] = name
+                    _save_cfg_locked(renamed_cfg)
+                    config_changed = True
+                if usage_needs_change:
+                    _write_usage_events_locked(renamed_usage)
+                    usage_written = True
+                if old_snapshot_exists:
+                    os.remove(old_profile_path)
+            except Exception as rename_error:
+                rollback_errors = []
+
+                def rollback(label, action):
+                    try:
+                        action()
+                    except Exception as rollback_error:
+                        rollback_errors.append(f'{label}: {rollback_error}')
+
+                if usage_written:
+                    rollback('usage', lambda: _write_usage_events_locked(original_usage))
+                if config_changed:
+                    rollback('config', lambda: _save_cfg_locked(dict(original_cfg)))
+                if state_moved:
+                    rollback('state', lambda: os.replace(sd_new, sd_old))
+                if new_snapshot_written:
+                    rollback(
+                        'profile',
+                        lambda: os.remove(new_profile_path)
+                        if os.path.exists(new_profile_path) else None,
+                    )
+                if rollback_errors:
+                    LOG.critical(
+                        'profile rename rollback incomplete old=%s new=%s errors=%s',
+                        old, name, ' | '.join(rollback_errors),
+                    )
+                LOG.exception('profile rename failed old=%s new=%s', old, name)
+                message = f'方案重命名失败，已回滚: {str(rename_error)[:200]}'
+                if rollback_errors:
+                    message = f'方案重命名失败且回滚不完整，请先备份数据并重启: {str(rename_error)[:160]}'
+                return jsonify({'ok': False, 'error': message}), 500
         LOG.info(f'profile rename {old} -> {name}')
         return jsonify({'ok': True})
     return jsonify({'ok': False, 'error': 'unknown action'})
@@ -2267,18 +2450,20 @@ def api_send():
     def ev(obj):
         return 'data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n'
 
-    try:
-        cfg = load_cfg()
-        s = by_id(cfg['sessions'], sid)
-        ch = by_id(cfg['channels'], s['channel'])
-        pr = by_id(cfg['prompts'], s['prompt'])
-    except KeyError as e:  # 渠道/提示词被改名或删除后,卡片引用悬空
-        LOG.error(f'send sid={sid} 配置引用失效: {e}')
-        return Response(ev({'t': 'e', 'error': f'配置引用失效:找不到 {e},请在卡片上重新选择渠道/提示词'}),
-                        mimetype='text/event-stream')
-    params = s.get('params', {})
-    stream = params.get('stream', True)
-    profile = cur_profile(cfg)   # 固定到发起时的方案:流式期间切换方案不得改写别的方案历史
+    with PROFILE_LOCK:
+        try:
+            cfg = load_cfg()
+            s = by_id(cfg['sessions'], sid)
+            ch = by_id(cfg['channels'], s['channel'])
+            pr = by_id(cfg['prompts'], s['prompt'])
+        except KeyError as e:  # 渠道/提示词被改名或删除后,卡片引用悬空
+            LOG.error(f'send sid={sid} 配置引用失效: {e}')
+            return Response(ev({'t': 'e', 'error': f'配置引用失效:找不到 {e},请在卡片上重新选择渠道/提示词'}),
+                            mimetype='text/event-stream')
+        params = s.get('params', {})
+        stream = params.get('stream', True)
+        profile = cur_profile(cfg)   # 固定到发起时的方案:流式期间切换方案不得改写别的方案历史
+        release_profile_send = _begin_profile_send(profile)
 
     def generate():
         if not text:
@@ -2320,8 +2505,11 @@ def api_send():
                     err = str(e)[:300]
                     LOG.warning(f'send sid={sid} attempt={attempt + 1} err={err}')
                     # 认证/请求类永久错误(4xx,除限流/超时)重试无意义,直接失败
-                    permanent = (isinstance(e, UpstreamHTTPError)
-                                 and 400 <= e.status < 500 and e.status not in (408, 425, 429))
+                    permanent = (
+                        isinstance(e, UpstreamTerminalError)
+                        or (isinstance(e, UpstreamHTTPError)
+                            and 400 <= e.status < 500 and e.status not in (408, 425, 429))
+                    )
                     if permanent or attempt == 2:
                         break
                     yield ev({'t': 'retry', 'n': attempt + 1, 'error': err})
@@ -2345,8 +2533,23 @@ def api_send():
             LOG.info(f'send sid={sid} done {round(time.time() - t0, 1)}s out={len(acc)}ch usage={usage}')
             yield ev({'t': 'done', 'message': final_message})
 
-    return Response(generate(), mimetype='text/event-stream',
-                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+    release_storage_write = _transfer_storage_write()
+
+    def leased_generate():
+        try:
+            yield from generate()
+        finally:
+            release_profile_send()
+            release_storage_write()
+
+    response = Response(
+        leased_generate(),
+        mimetype='text/event-stream',
+        headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+    )
+    response.call_on_close(release_profile_send)
+    response.call_on_close(release_storage_write)
+    return response
 
 @app.post('/api/undo')
 def api_undo():
