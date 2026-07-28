@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -256,8 +257,10 @@ class ProfilePortabilityTests(unittest.TestCase):
             'USAGE_RESET_PATH': root / 'usage' / '.reset.json',
         }
         self.old = {name: getattr(rp_arena, name) for name in paths}
+        self.old_active_send_profiles = rp_arena.ACTIVE_SEND_PROFILES
         for name, path in paths.items():
             setattr(rp_arena, name, str(path))
+        rp_arena.ACTIVE_SEND_PROFILES = {}
         (root / 'configs').mkdir()
         (root / 'state').mkdir()
         (root / 'usage').mkdir()
@@ -265,6 +268,7 @@ class ProfilePortabilityTests(unittest.TestCase):
         self.client = rp_arena.app.test_client()
 
     def tearDown(self):
+        rp_arena.ACTIVE_SEND_PROFILES = self.old_active_send_profiles
         for name, value in self.old.items():
             setattr(rp_arena, name, value)
         self.temp.cleanup()
@@ -325,6 +329,134 @@ class ProfilePortabilityTests(unittest.TestCase):
             self.assertTrue(response.get_json().get('ok'), msg=f'{label}: {response.get_json()}')
             conflict = self.client.post('/api/config', json=stale)
             self.assertEqual(conflict.status_code, 409, msg=label)
+
+    def test_profile_action_serializes_with_config_save(self):
+        stale = self.client.get('/api/config').get_json()
+        stale['log_level'] = 'ERROR'
+        profile_loaded = threading.Event()
+        release_profile = threading.Event()
+        blocked_once = threading.Event()
+        real_load_cfg = rp_arena.load_cfg
+        results = {}
+
+        def delayed_load_cfg():
+            cfg = real_load_cfg()
+            if (threading.current_thread().name == 'profile-save'
+                    and not blocked_once.is_set()):
+                blocked_once.set()
+                profile_loaded.set()
+                if not release_profile.wait(5):
+                    raise RuntimeError('profile test timed out')
+            return cfg
+
+        def save_profile():
+            with rp_arena.app.test_client() as client:
+                results['profile'] = client.post(
+                    '/api/profiles', json={'action': 'save', 'name': 'beta'})
+
+        def save_config():
+            with rp_arena.app.test_client() as client:
+                results['config'] = client.post('/api/config', json=stale)
+
+        with mock.patch.object(rp_arena, 'load_cfg', side_effect=delayed_load_cfg):
+            profile_thread = threading.Thread(target=save_profile, name='profile-save')
+            config_thread = threading.Thread(target=save_config, name='config-save')
+            profile_thread.start()
+            self.assertTrue(profile_loaded.wait(2), '方案请求没有读到配置')
+            config_thread.start()
+            # 未修复时设置保存可越过已读旧快照的方案请求；修复后它会等待同一事务锁。
+            config_thread.join(0.5)
+            release_profile.set()
+            profile_thread.join(5)
+            config_thread.join(5)
+
+        self.assertFalse(profile_thread.is_alive())
+        self.assertFalse(config_thread.is_alive())
+        self.assertEqual(results['profile'].status_code, 200)
+        self.assertEqual(results['config'].status_code, 409)
+        current = real_load_cfg()
+        self.assertEqual(current['profile'], 'beta')
+        self.assertEqual(current['log_level'], 'INFO')
+
+    def test_rename_rejects_retained_target_history(self):
+        old_state = Path(rp_arena.STATE_DIR) / 'alpha'
+        target_state = Path(rp_arena.STATE_DIR) / 'beta'
+        old_state.mkdir()
+        target_state.mkdir()
+        (old_state / 'old.json').write_text('{"messages":[]}', encoding='utf-8')
+        (target_state / 'retained.json').write_text('{"messages":[]}', encoding='utf-8')
+
+        response = self.client.post(
+            '/api/profiles',
+            json={'action': 'rename', 'old': 'alpha', 'name': 'beta'},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('历史', response.get_json()['error'])
+        self.assertEqual(rp_arena.cur_profile(), 'alpha')
+        self.assertTrue((old_state / 'old.json').exists())
+        self.assertTrue((target_state / 'retained.json').exists())
+        self.assertFalse(Path(rp_arena.prof_path('beta')).exists())
+
+    def test_rename_rolls_back_when_state_move_fails(self):
+        old_state = Path(rp_arena.STATE_DIR) / 'alpha'
+        target_state = Path(rp_arena.STATE_DIR) / 'beta'
+        old_state.mkdir()
+        (old_state / 'old.json').write_text('{"messages":[]}', encoding='utf-8')
+        real_replace = rp_arena.os.replace
+
+        def fail_state_move(source, target):
+            if Path(source) == old_state and Path(target) == target_state:
+                raise OSError('state move failed')
+            return real_replace(source, target)
+
+        with mock.patch.object(rp_arena.os, 'replace', side_effect=fail_state_move):
+            response = self.client.post(
+                '/api/profiles',
+                json={'action': 'rename', 'old': 'alpha', 'name': 'beta'},
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn('重命名失败', response.get_json()['error'])
+        self.assertEqual(rp_arena.cur_profile(), 'alpha')
+        self.assertTrue((old_state / 'old.json').exists())
+        self.assertFalse(target_state.exists())
+        self.assertFalse(Path(rp_arena.prof_path('beta')).exists())
+
+    def test_rename_rolls_back_every_surface_when_commit_fails(self):
+        old_state = Path(rp_arena.STATE_DIR) / 'alpha'
+        target_state = Path(rp_arena.STATE_DIR) / 'beta'
+        old_state.mkdir()
+        (old_state / 'old.json').write_text('{"messages":[]}', encoding='utf-8')
+        alpha_profile = Path(rp_arena.prof_path('alpha'))
+        beta_profile = Path(rp_arena.prof_path('beta'))
+        rp_arena.snapshot(rp_arena.load_cfg())
+        Path(rp_arena.USAGE_PATH).write_text(
+            '{"id":"usage-1","profile":"alpha"}\n', encoding='utf-8')
+        real_remove = rp_arena.os.remove
+        failed_once = False
+
+        def fail_old_snapshot_remove(path):
+            nonlocal failed_once
+            if Path(path) == alpha_profile and not failed_once:
+                failed_once = True
+                raise OSError('profile commit failed')
+            return real_remove(path)
+
+        with mock.patch.object(rp_arena.os, 'remove', side_effect=fail_old_snapshot_remove):
+            response = self.client.post(
+                '/api/profiles',
+                json={'action': 'rename', 'old': 'alpha', 'name': 'beta'},
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(rp_arena.cur_profile(), 'alpha')
+        self.assertTrue(alpha_profile.exists())
+        self.assertFalse(beta_profile.exists())
+        self.assertTrue((old_state / 'old.json').exists())
+        self.assertFalse(target_state.exists())
+        usage = json.loads(Path(rp_arena.USAGE_PATH).read_text(encoding='utf-8'))
+        self.assertEqual(usage['profile'], 'alpha')
 
 
 class WorldbookTriggerTests(unittest.TestCase):
@@ -392,8 +524,10 @@ class SendProfilePinningTests(unittest.TestCase):
             'USAGE_RESET_PATH': root / 'usage' / '.reset.json',
         }
         self.old = {name: getattr(rp_arena, name) for name in paths}
+        self.old_active_send_profiles = rp_arena.ACTIVE_SEND_PROFILES
         for name, path in paths.items():
             setattr(rp_arena, name, str(path))
+        rp_arena.ACTIVE_SEND_PROFILES = {}
         for sub in ('configs', 'state', 'usage'):
             (root / sub).mkdir()
         (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
@@ -401,6 +535,7 @@ class SendProfilePinningTests(unittest.TestCase):
         self.client = rp_arena.app.test_client()
 
     def tearDown(self):
+        rp_arena.ACTIVE_SEND_PROFILES = self.old_active_send_profiles
         for name, value in self.old.items():
             setattr(rp_arena, name, value)
         self.temp.cleanup()
@@ -424,6 +559,57 @@ class SendProfilePinningTests(unittest.TestCase):
         messages = json.loads(alpha.read_text(encoding='utf-8'))['messages']
         self.assertEqual([m['role'] for m in messages], ['user', 'assistant'])
         self.assertEqual(messages[1]['content'], 'pong')
+
+    def test_rename_rejects_profile_with_active_reply(self):
+        started = threading.Event()
+        release = threading.Event()
+        send_body = []
+
+        def fake_caller(ch, model, params, system, messages, stream):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError('test caller timed out')
+            return iter(['pong'])
+
+        def send():
+            with rp_arena.app.test_client() as client:
+                response = client.post('/api/send', json={'id': '1', 'text': 'ping'})
+                send_body.append(response.get_data(as_text=True))
+
+        with mock.patch.dict(rp_arena.CALLERS, {'openai-compatible': fake_caller}):
+            thread = threading.Thread(target=send)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(2), '发送请求没有进入上游调用')
+                renamed = self.client.post(
+                    '/api/profiles',
+                    json={'action': 'rename', 'old': 'alpha', 'name': 'beta'},
+                )
+            finally:
+                release.set()
+                thread.join(5)
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(renamed.status_code, 409)
+        self.assertIn('回复', renamed.get_json()['error'])
+        self.assertEqual(rp_arena.cur_profile(), 'alpha')
+        self.assertIn('"t": "done"', send_body[0])
+
+    def test_terminal_upstream_status_is_not_retried(self):
+        attempts = []
+
+        def terminal_caller(ch, model, params, system, messages, stream):
+            attempts.append(model)
+            raise rp_arena.UpstreamTerminalError('max_output_tokens')
+
+        with (mock.patch.dict(rp_arena.CALLERS, {'openai-compatible': terminal_caller}),
+              mock.patch.object(rp_arena.time, 'sleep')):
+            response = self.client.post('/api/send', json={'id': '1', 'text': 'ping'})
+            body = response.get_data(as_text=True)
+
+        self.assertEqual(attempts, ['m'])
+        self.assertNotIn('"t": "retry"', body)
+        self.assertIn('max_output_tokens', body)
 
 
 class ConfigApiTests(unittest.TestCase):

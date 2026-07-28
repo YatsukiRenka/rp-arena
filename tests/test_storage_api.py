@@ -9,6 +9,7 @@ from unittest import mock
 
 import rp_arena
 from storage_location import StorageMoveResult, resolve_runtime_storage
+from werkzeug.test import EnvironBuilder
 
 
 class StorageApiTests(unittest.TestCase):
@@ -33,6 +34,7 @@ class StorageApiTests(unittest.TestCase):
             'RUNTIME_STORAGE': rp_arena.RUNTIME_STORAGE,
             'UPDATE_BUSY': rp_arena.UPDATE_BUSY,
             'STORAGE_MIGRATION_PENDING': rp_arena.STORAGE_MIGRATION_PENDING,
+            'STORAGE_ACTIVE_WRITES': rp_arena.STORAGE_ACTIVE_WRITES,
             'LOCKS': rp_arena.LOCKS,
         }
         rp_arena.CFG_PATH = str(self.config_path)
@@ -40,6 +42,7 @@ class StorageApiTests(unittest.TestCase):
         rp_arena.HERE = str(self.root)
         rp_arena.UPDATE_BUSY = False
         rp_arena.STORAGE_MIGRATION_PENDING = False
+        rp_arena.STORAGE_ACTIVE_WRITES = 0
         rp_arena.LOCKS = {}
         self.client = rp_arena.app.test_client()
 
@@ -115,6 +118,54 @@ class StorageApiTests(unittest.TestCase):
 
         blocked = self.client.post('/api/config', json=self.config)
         self.assertEqual(blocked.status_code, 409)
+
+    @mock.patch.object(rp_arena, 'prepare_storage_move')
+    def test_move_rejects_send_before_stream_body_starts(self, prepare):
+        prepare.return_value = StorageMoveResult(
+            writable_root='D:/RP Arena Data',
+            copied=('data',),
+            restart_required=True,
+        )
+        self.config.update({
+            'channels': [{
+                'id': 'channel',
+                'type': 'openai-compatible',
+                'base_url': 'https://example.invalid',
+                'api_key': 'secret',
+                'models': ['model'],
+            }],
+            'prompts': [{'id': 'prompt'}],
+            'sessions': [{
+                'id': '1',
+                'channel': 'channel',
+                'model': 'model',
+                'prompt': 'prompt',
+                'params': {'stream': True},
+            }],
+        })
+        self.config_path.write_text(json.dumps(self.config), encoding='utf-8')
+        builder = EnvironBuilder(
+            path='/api/send',
+            method='POST',
+            json={'id': '1', 'text': 'hello'},
+        )
+        send_response = rp_arena.app.wsgi_app(
+            builder.get_environ(),
+            lambda _status, _headers, _exc_info=None: None,
+        )
+        try:
+            response = self.client.post(
+                '/api/storage/move',
+                json={'path': 'D:/RP Arena Data'},
+                headers=self.headers(),
+            )
+        finally:
+            send_response.close()
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('写入', response.get_json()['error'])
+        self.assertEqual(rp_arena.STORAGE_ACTIVE_WRITES, 0)
+        prepare.assert_not_called()
 
     @mock.patch.object(rp_arena, 'prepare_storage_move')
     def test_move_rejects_custom_config_path(self, prepare):
