@@ -18,7 +18,7 @@ RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话
 
 ## 效果图
 
-<img width="3085" height="1837" alt="image" src="https://github.com/user-attachments/assets/4b0a963c-b058-4b0d-9ee2-00ea37afc594" />
+<img width="3108" height="1832" alt="image" src="https://github.com/user-attachments/assets/6e8f32a2-4b0f-4295-b80d-02b494bb6001" />
 
 ## 特性
 
