@@ -16,10 +16,12 @@ RUNTIME_RESOURCES = (
     ('templates', 'templates'),
     ('static', 'static'),
     ('samples', 'samples'),
+    ('catalog', 'catalog'),
     ('config.example.json', '.'),
     ('update_manifest.json', '.'),
     ('README.md', '.'),
     ('LICENSE', '.'),
+    ('THIRD_PARTY_NOTICES.md', '.'),
 )
 
 

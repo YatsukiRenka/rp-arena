@@ -20,6 +20,7 @@
    "id": "claude",
    "name": "Claude原生",
    "type": "anthropic",
+   "provider": "anthropic",
    "base_url": "https://api.anthropic.com",
    "api_key": "sk-ant-YOUR-KEY",
    "cc_disguise": true,
@@ -30,11 +31,23 @@
   {
    "id": "gemini",
    "name": "Gemini原生",
-   "type": "gemini",
+   "type": "google-ai-studio",
+   "provider": "google-ai-studio",
    "base_url": "https://generativelanguage.googleapis.com",
    "api_key": "YOUR-KEY",
    "models": [
     "gemini-3.1-pro-preview"
+   ]
+  },
+  {
+   "id": "zai",
+   "name": "Z.AI",
+   "type": "openai-chat-completion",
+   "provider": "z-ai",
+   "base_url": "https://api.z.ai/api/paas/v4",
+   "api_key": "YOUR-ZAI-KEY",
+   "models": [
+    "glm-5.2"
    ]
   }
  ],

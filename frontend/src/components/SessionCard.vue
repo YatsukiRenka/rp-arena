@@ -28,6 +28,7 @@ import AppSelect, {type SelectValue} from './AppSelect.vue'
 import MessageBubble from './MessageBubble.vue'
 
 type CardAction = 'reset' | 'remove'
+type ChannelSemantics = 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'zai' | 'generic'
 const STREAM_MARKDOWN_INTERVAL_MS = 120
 const MESSAGE_WINDOW_SIZE = 80
 
@@ -90,6 +91,21 @@ const paramsDraft = reactive<{
   deepseekReasoningEffort: '' | DeepSeekReasoningEffort
   glmThinking: '' | ThinkingToggle
   glmReasoningEffort: '' | GlmReasoningEffort
+  topK: string
+  topP: string
+  frequencyPenalty: string
+  presencePenalty: string
+  reasoningEffort: '' | OpenAIReasoningEffort
+  reasoningSummary: '' | 'auto' | 'concise' | 'detailed'
+  serviceTier: string
+  verbosity: '' | 'low' | 'medium' | 'high'
+  parallelToolCalls: '' | 'enabled' | 'disabled'
+  webSearch: boolean
+  webSearchMaxUses: string
+  multiAgent: boolean
+  maxConcurrentSubagents: string
+  extraHeadersJson: string
+  extraBodyJson: string
 }>({
   temperature: '',
   maxTokens: '',
@@ -108,15 +124,43 @@ const paramsDraft = reactive<{
   deepseekReasoningEffort: '',
   glmThinking: '',
   glmReasoningEffort: '',
+  topK: '',
+  topP: '',
+  frequencyPenalty: '',
+  presencePenalty: '',
+  reasoningEffort: '',
+  reasoningSummary: '',
+  serviceTier: '',
+  verbosity: '',
+  parallelToolCalls: '',
+  webSearch: false,
+  webSearchMaxUses: '',
+  multiAgent: false,
+  maxConcurrentSubagents: '',
+  extraHeadersJson: '',
+  extraBodyJson: '',
 })
+const paramsJsonError = ref('')
 
 const channelTypeLabels: Record<ChannelType, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   gemini: 'Gemini',
   deepseek: 'Deepseek',
-  glm: 'GLM',
+  glm: 'Z.AI',
   'openai-compatible': 'OpenAI兼容',
+  'openai-responses': 'OpenAI Responses',
+  'openai-chat-completion': 'OpenAI Chat',
+  'claude-code': 'Claude Code',
+  'google-ai-studio': 'Google AI Studio',
+  'google-vertex-ai': 'Google Vertex AI',
+  'google-antigravity': 'Google Antigravity',
+  'google-gemini-cli': 'Google Gemini CLI',
+  'github-copilot': 'GitHub Copilot',
+  'openai-codex': 'OpenAI Codex',
+  'xai-grok-build': 'xAI Grok Build',
+  ollama: 'Ollama',
+  zed: 'Zed',
 }
 
 const openaiReasoningEffortOptions = [
@@ -181,11 +225,46 @@ const deepseekEffortOptions = [
   {value: 'high', label: 'high'},
   {value: 'max', label: 'max'},
 ]
+const reasoningSummaryOptions = [
+  {value: '', label: '不设置（模型默认）'},
+  {value: 'auto', label: 'auto'},
+  {value: 'concise', label: 'concise'},
+  {value: 'detailed', label: 'detailed'},
+]
+const verbosityOptions = [
+  {value: '', label: '不设置（模型默认）'},
+  {value: 'low', label: 'low'},
+  {value: 'medium', label: 'medium'},
+  {value: 'high', label: 'high'},
+]
+const optionalToggleOptions = [
+  {value: '', label: '不设置（模型默认）'},
+  {value: 'enabled', label: 'enabled'},
+  {value: 'disabled', label: 'disabled'},
+]
 
 const currentChannel = computed(() => props.config.channels.find(item => item.id === props.session.channel))
 const channelType = computed<ChannelType>(() => {
   const type = currentChannel.value?.type
   return type && type in channelTypeLabels ? type : 'openai'
+})
+const channelSemantics = computed<ChannelSemantics>(() => {
+  const channel = currentChannel.value
+  const type = channelType.value
+  const provider = channel?.provider || channel?.provider_id || ''
+  if (type === 'deepseek' || provider === 'deepseek') return 'deepseek'
+  if (type === 'glm' || ['z-ai', 'z-ai-coding-plan', 'zhipu-ai', 'zhipu-ai-coding-plan'].includes(provider)) return 'zai'
+  if (type === 'anthropic' || type === 'claude-code') return 'anthropic'
+  if (type === 'gemini' || type.startsWith('google-')) return 'gemini'
+  if (type === 'github-copilot') return channel?.api_format === 'messages' ? 'anthropic' : 'openai'
+  if (type === 'zed') {
+    const upstream = channel?.zed_upstream_provider
+    if (upstream === 'anthropic') return 'anthropic'
+    if (upstream === 'google') return 'gemini'
+    return 'openai'
+  }
+  if (['openai', 'openai-responses', 'openai-codex', 'xai-grok-build'].includes(type)) return 'openai'
+  return 'generic'
 })
 
 const models = computed(() => {
@@ -296,6 +375,31 @@ function integerOrUndefined(value: string): number | undefined {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined
 }
 
+function numberOrUndefined(value: string): number | undefined {
+  if (!value.trim()) return undefined
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function jsonObjectOrUndefined(value: string, label: string): Record<string, unknown> | undefined {
+  if (!value.trim()) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch (error) {
+    throw new Error(`${label} 不是有效 JSON：${error}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${label} 必须是 JSON 对象`)
+  }
+  return parsed as Record<string, unknown>
+}
+
+function formattedJson(value: unknown): string {
+  if (!value || typeof value !== 'object' || !Object.keys(value).length) return ''
+  return JSON.stringify(value, null, 2)
+}
+
 function fit(): void {
   if (!composer.value) return
   composer.value.style.height = 'auto'
@@ -345,6 +449,28 @@ function openParams(): void {
   paramsDraft.deepseekReasoningEffort = params.deepseek_reasoning_effort || legacyDeepseekEffort(params)
   paramsDraft.glmThinking = params.glm_thinking || legacyVendorThinking(params)
   paramsDraft.glmReasoningEffort = params.glm_reasoning_effort || legacyGlmEffort(params)
+  paramsDraft.topK = params.top_k == null ? '' : String(params.top_k)
+  paramsDraft.topP = params.top_p == null ? '' : String(params.top_p)
+  paramsDraft.frequencyPenalty = params.frequency_penalty == null ? '' : String(params.frequency_penalty)
+  paramsDraft.presencePenalty = params.presence_penalty == null ? '' : String(params.presence_penalty)
+  paramsDraft.reasoningEffort = params.reasoning_effort || ''
+  paramsDraft.reasoningSummary = params.reasoning_summary || ''
+  paramsDraft.serviceTier = params.service_tier || ''
+  paramsDraft.verbosity = params.verbosity || ''
+  paramsDraft.parallelToolCalls = params.parallel_tool_calls == null
+    ? ''
+    : params.parallel_tool_calls ? 'enabled' : 'disabled'
+  const webSearch = params.web_search
+  paramsDraft.webSearch = Boolean(webSearch && webSearch.enabled === true)
+  paramsDraft.webSearchMaxUses = typeof webSearch?.maxUses === 'number' ? String(webSearch.maxUses) : ''
+  const multiAgent = params.multi_agent
+  paramsDraft.multiAgent = Boolean(multiAgent && multiAgent.enabled === true)
+  paramsDraft.maxConcurrentSubagents = typeof multiAgent?.maxConcurrentSubagents === 'number'
+    ? String(multiAgent.maxConcurrentSubagents)
+    : ''
+  paramsDraft.extraHeadersJson = formattedJson(params.extra_headers)
+  paramsDraft.extraBodyJson = formattedJson(params.extra_body)
+  paramsJsonError.value = ''
   paramsOpen.value = true
   void nextTick(() => paramsPanel.value?.querySelector<HTMLElement>('[data-param-initial]')?.focus())
 }
@@ -416,11 +542,57 @@ function saveParams(): void {
     params.temperature = temperature
   }
   if (maxTokens !== undefined) params.max_tokens = maxTokens
+  const topK = numberOrUndefined(paramsDraft.topK)
+  const topP = numberOrUndefined(paramsDraft.topP)
+  const frequencyPenalty = numberOrUndefined(paramsDraft.frequencyPenalty)
+  const presencePenalty = numberOrUndefined(paramsDraft.presencePenalty)
+  if (topK !== undefined) params.top_k = topK
+  if (topP !== undefined) params.top_p = topP
+  if (frequencyPenalty !== undefined) params.frequency_penalty = frequencyPenalty
+  if (presencePenalty !== undefined) params.presence_penalty = presencePenalty
+  if (paramsDraft.reasoningEffort) params.reasoning_effort = paramsDraft.reasoningEffort
+  if (paramsDraft.reasoningSummary) params.reasoning_summary = paramsDraft.reasoningSummary
+  if (paramsDraft.serviceTier.trim()) params.service_tier = paramsDraft.serviceTier.trim()
+  if (paramsDraft.verbosity) params.verbosity = paramsDraft.verbosity
+  if (paramsDraft.parallelToolCalls) {
+    params.parallel_tool_calls = paramsDraft.parallelToolCalls === 'enabled'
+  }
+  if (paramsDraft.webSearch) {
+    params.web_search = {enabled: true}
+    const maxUses = integerOrUndefined(paramsDraft.webSearchMaxUses)
+    if (maxUses !== undefined && maxUses > 0) params.web_search.maxUses = maxUses
+  }
+  if (paramsDraft.multiAgent) {
+    params.multi_agent = {enabled: true}
+    const concurrent = integerOrUndefined(paramsDraft.maxConcurrentSubagents)
+    if (concurrent !== undefined && concurrent > 0) {
+      params.multi_agent.maxConcurrentSubagents = concurrent
+    }
+  }
+  try {
+    const headers = jsonObjectOrUndefined(paramsDraft.extraHeadersJson, 'extra_headers')
+    if (headers && Object.values(headers).some((value) => typeof value !== 'string')) {
+      throw new Error('extra_headers 的值必须全部是字符串')
+    }
+    params.extra_headers = headers as Record<string, string> | undefined
+    params.extra_body = jsonObjectOrUndefined(paramsDraft.extraBodyJson, 'extra_body')
+    paramsJsonError.value = ''
+  } catch (error) {
+    paramsJsonError.value = String(error)
+    return
+  }
 
-  switch (channelType.value) {
+  switch (channelSemantics.value) {
     case 'openai':
-      if (paramsDraft.openaiReasoningEffort) params.openai_reasoning_effort = paramsDraft.openaiReasoningEffort
-      if (paramsDraft.openaiReasoningMode) params.openai_reasoning_mode = paramsDraft.openaiReasoningMode
+      if (channelType.value === 'openai') {
+        if (paramsDraft.openaiReasoningEffort) params.openai_reasoning_effort = paramsDraft.openaiReasoningEffort
+        if (paramsDraft.openaiReasoningMode) params.openai_reasoning_mode = paramsDraft.openaiReasoningMode
+      } else {
+        if (!params.reasoning_effort && paramsDraft.openaiReasoningEffort) {
+          params.reasoning_effort = paramsDraft.openaiReasoningEffort
+        }
+        if (paramsDraft.openaiReasoningMode) params.reasoning_mode = paramsDraft.openaiReasoningMode
+      }
       break
     case 'anthropic':
       if (paramsDraft.anthropicThinking) params.anthropic_thinking = paramsDraft.anthropicThinking
@@ -434,13 +606,19 @@ function saveParams(): void {
       }
       break
     case 'gemini':
-      params.gemini_api_mode = paramsDraft.geminiApiMode
-      if (paramsDraft.geminiApiMode === 'interactions') {
+      if (channelType.value === 'gemini') params.gemini_api_mode = paramsDraft.geminiApiMode
+      if (channelType.value === 'gemini' && paramsDraft.geminiApiMode === 'interactions') {
         if (paramsDraft.geminiThinkingLevel) params.gemini_thinking_level = paramsDraft.geminiThinkingLevel
         if (paramsDraft.geminiThinkingSummaries) params.gemini_thinking_summaries = paramsDraft.geminiThinkingSummaries
       } else {
+        if (!params.reasoning_effort && paramsDraft.geminiThinkingLevel) {
+          params.reasoning_effort = paramsDraft.geminiThinkingLevel
+        }
         const budget = integerOrUndefined(paramsDraft.geminiThinkingBudget)
-        if (budget !== undefined) params.gemini_thinking_budget = budget
+        if (budget !== undefined) {
+          if (channelType.value === 'gemini') params.gemini_thinking_budget = budget
+          else params.thinking_budget = budget
+        }
       }
       break
     case 'deepseek':
@@ -449,13 +627,13 @@ function saveParams(): void {
         params.deepseek_reasoning_effort = paramsDraft.deepseekReasoningEffort
       }
       break
-    case 'glm':
+    case 'zai':
       if (paramsDraft.glmThinking) params.glm_thinking = paramsDraft.glmThinking
       if (paramsDraft.glmThinking !== 'disabled' && paramsDraft.glmReasoningEffort) {
         params.glm_reasoning_effort = paramsDraft.glmReasoningEffort
       }
       break
-    case 'openai-compatible':
+    case 'generic':
       break
   }
   emit('saveParams', props.session.id, params)
@@ -604,42 +782,60 @@ onBeforeUnmount(() => {
       <section ref="paramsPanel" class="pop" role="dialog" :aria-labelledby="`params_${session.id}`" @keydown="paramsKeydown">
         <h4 :id="`params_${session.id}`">参数 <span class="hint">#{{ session.id }} · {{ channelTypeLabel(channelType) }}</span></h4>
         <div v-if="channelType !== 'openai'" class="mrow"><span>temperature</span><input v-model="paramsDraft.temperature" type="number" step="0.1"></div>
-        <div class="mrow"><span>{{ channelType === 'openai' ? 'max_output_tokens' : 'max_tokens' }}</span><input v-model="paramsDraft.maxTokens" data-param-initial type="number" step="100"></div>
+        <div class="mrow"><span>{{ channelSemantics === 'openai' ? 'max_output_tokens' : 'max_tokens' }}</span><input v-model="paramsDraft.maxTokens" data-param-initial type="number" step="100"></div>
         <div class="mrow"><span>流式输出</span><AppSelect :model-value="paramsDraft.stream" :options="[{value: true, label: '开启（默认）'}, {value: false, label: '关闭'}]" aria-label="流式输出" @update:model-value="paramsDraft.stream = $event === true" /></div>
-        <template v-if="channelType === 'openai'">
+        <template v-if="channelSemantics === 'openai'">
           <div class="mrow"><span>推理强度</span><AppSelect :model-value="paramsDraft.openaiReasoningEffort" :options="openaiReasoningEffortOptions" aria-label="OpenAI 推理强度" @update:model-value="setDraftValue('openaiReasoningEffort', $event)" /></div>
           <div class="mrow"><span>推理模式</span><AppSelect :model-value="paramsDraft.openaiReasoningMode" :options="openaiReasoningModeOptions" aria-label="OpenAI 推理模式" @update:model-value="setDraftValue('openaiReasoningMode', $event)" /></div>
-          <p class="hint">官方 OpenAI 使用 Responses API。推理强度和 pro 模式仅会发送给支持它们的模型。</p>
+          <p class="hint">Responses/Codex/xAI 会按所选协议映射这些字段；仅发送给声明支持的模型。</p>
         </template>
-        <template v-else-if="channelType === 'anthropic'">
+        <template v-else-if="channelSemantics === 'anthropic'">
           <div class="mrow"><span>思考模式</span><AppSelect :model-value="paramsDraft.anthropicThinking" :options="anthropicThinkingOptions" aria-label="Anthropic 思考模式" @update:model-value="setDraftValue('anthropicThinking', $event)" /></div>
           <div v-if="paramsDraft.anthropicThinking === 'adaptive'" class="mrow"><span>思考展示</span><AppSelect :model-value="paramsDraft.anthropicThinkingDisplay" :options="anthropicThinkingDisplayOptions" aria-label="Anthropic 思考展示" @update:model-value="setDraftValue('anthropicThinkingDisplay', $event)" /></div>
           <div class="mrow"><span>输出强度</span><AppSelect :model-value="paramsDraft.anthropicEffort" :options="anthropicEffortOptions" aria-label="Anthropic 输出强度" @update:model-value="setDraftValue('anthropicEffort', $event)" /></div>
           <div v-if="paramsDraft.anthropicThinking === 'manual'" class="mrow"><span>思考预算 tokens</span><input v-model="paramsDraft.anthropicThinkingBudget" type="number" min="1" step="1024"></div>
           <p class="hint">adaptive 是当前推荐方式；手动预算仅用于仍要求 budget_tokens 的旧模型。</p>
         </template>
-        <template v-else-if="channelType === 'gemini'">
-          <div class="mrow"><span>调用接口</span><AppSelect :model-value="paramsDraft.geminiApiMode" :options="geminiApiModeOptions" aria-label="Gemini 调用接口" @update:model-value="setDraftValue('geminiApiMode', $event)" /></div>
-          <template v-if="paramsDraft.geminiApiMode === 'interactions'">
+        <template v-else-if="channelSemantics === 'gemini'">
+          <div v-if="channelType === 'gemini'" class="mrow"><span>调用接口</span><AppSelect :model-value="paramsDraft.geminiApiMode" :options="geminiApiModeOptions" aria-label="Gemini 调用接口" @update:model-value="setDraftValue('geminiApiMode', $event)" /></div>
+          <template v-if="channelType !== 'gemini' || paramsDraft.geminiApiMode === 'interactions'">
             <div class="mrow"><span>思考等级</span><AppSelect :model-value="paramsDraft.geminiThinkingLevel" :options="geminiThinkingLevelOptions" aria-label="Gemini 思考等级" @update:model-value="setDraftValue('geminiThinkingLevel', $event)" /></div>
-            <div class="mrow"><span>思考摘要</span><AppSelect :model-value="paramsDraft.geminiThinkingSummaries" :options="geminiThinkingSummariesOptions" aria-label="Gemini 思考摘要" @update:model-value="setDraftValue('geminiThinkingSummaries', $event)" /></div>
+            <div v-if="channelType === 'gemini'" class="mrow"><span>思考摘要</span><AppSelect :model-value="paramsDraft.geminiThinkingSummaries" :options="geminiThinkingSummariesOptions" aria-label="Gemini 思考摘要" @update:model-value="setDraftValue('geminiThinkingSummaries', $event)" /></div>
           </template>
-          <div v-else class="mrow"><span>思考预算 tokens</span><input v-model="paramsDraft.geminiThinkingBudget" type="number" min="0" step="1024" placeholder="不设置"></div>
-          <p class="hint">Interactions 是默认接口；GenerateContent 保留给依赖旧路由的兼容场景。</p>
+          <div v-if="channelType !== 'gemini' || paramsDraft.geminiApiMode === 'generate-content'" class="mrow"><span>思考预算 tokens</span><input v-model="paramsDraft.geminiThinkingBudget" type="number" min="0" step="1024" placeholder="不设置"></div>
+          <p class="hint">AI Studio、Vertex 与 Code Assist 会分别使用各自的 GenerateContent 路由和认证头。</p>
         </template>
-        <template v-else-if="channelType === 'deepseek'">
+        <template v-else-if="channelSemantics === 'deepseek'">
           <div class="mrow"><span>思考模式</span><AppSelect :model-value="paramsDraft.deepseekThinking" :options="enabledDisabledOptions" aria-label="DeepSeek 思考模式" @update:model-value="setDraftValue('deepseekThinking', $event)" /></div>
           <div v-if="paramsDraft.deepseekThinking === 'enabled'" class="mrow"><span>推理强度</span><AppSelect :model-value="paramsDraft.deepseekReasoningEffort" :options="deepseekEffortOptions" aria-label="DeepSeek 推理强度" @update:model-value="setDraftValue('deepseekReasoningEffort', $event)" /></div>
           <p class="hint">开启思考时，DeepSeek 官方要求不传 temperature；应用会自动处理。</p>
         </template>
-        <template v-else-if="channelType === 'glm'">
-          <div class="mrow"><span>思考模式</span><AppSelect :model-value="paramsDraft.glmThinking" :options="glmThinkingOptions" aria-label="GLM 思考模式" @update:model-value="setDraftValue('glmThinking', $event)" /></div>
-          <div v-if="paramsDraft.glmThinking !== 'disabled'" class="mrow"><span>推理强度</span><AppSelect :model-value="paramsDraft.glmReasoningEffort" :options="openaiReasoningEffortOptions" aria-label="GLM 推理强度" @update:model-value="setDraftValue('glmReasoningEffort', $event)" /></div>
-          <p class="hint">GLM 可单独指定思考开关与推理强度；`reasoning_effort` 仅适用于 GLM-5.2 及以上模型，不设置时交由所选模型决定。</p>
+        <template v-else-if="channelSemantics === 'zai'">
+          <div class="mrow"><span>思考模式</span><AppSelect :model-value="paramsDraft.glmThinking" :options="glmThinkingOptions" aria-label="Z.AI 思考模式" @update:model-value="setDraftValue('glmThinking', $event)" /></div>
+          <div v-if="paramsDraft.glmThinking !== 'disabled'" class="mrow"><span>推理强度</span><AppSelect :model-value="paramsDraft.glmReasoningEffort" :options="openaiReasoningEffortOptions" aria-label="Z.AI 推理强度" @update:model-value="setDraftValue('glmReasoningEffort', $event)" /></div>
+          <p class="hint">Z.AI 可单独指定思考开关与推理强度；旧配置键 `glm` / `glm_*` 会继续兼容。</p>
         </template>
         <template v-else>
-          <p class="hint">OpenAI 兼容渠道只发送通用 Chat Completions 参数，不会自动发送任何厂商私有的推理字段。</p>
+          <p class="hint">该渠道发送通用参数；渠道预设和模型目录中的默认值会由后端按协议合并。</p>
         </template>
+        <h4 class="params-subhead">通用 / 渠道特有字段</h4>
+        <div class="mrow"><span>top_p</span><input v-model="paramsDraft.topP" type="number" step="0.05" placeholder="不设置"></div>
+        <div class="mrow"><span>top_k</span><input v-model="paramsDraft.topK" type="number" step="1" placeholder="不设置"></div>
+        <div class="mrow"><span>frequency_penalty</span><input v-model="paramsDraft.frequencyPenalty" type="number" step="0.1" placeholder="不设置"></div>
+        <div class="mrow"><span>presence_penalty</span><input v-model="paramsDraft.presencePenalty" type="number" step="0.1" placeholder="不设置"></div>
+        <div class="mrow"><span>通用 reasoning_effort</span><AppSelect :model-value="paramsDraft.reasoningEffort" :options="openaiReasoningEffortOptions" aria-label="通用推理强度" @update:model-value="setDraftValue('reasoningEffort', $event)" /></div>
+        <div class="mrow"><span>reasoning_summary</span><AppSelect :model-value="paramsDraft.reasoningSummary" :options="reasoningSummaryOptions" aria-label="推理摘要" @update:model-value="setDraftValue('reasoningSummary', $event)" /></div>
+        <div class="mrow"><span>service_tier</span><input v-model="paramsDraft.serviceTier" placeholder="不设置"></div>
+        <div class="mrow"><span>verbosity</span><AppSelect :model-value="paramsDraft.verbosity" :options="verbosityOptions" aria-label="输出详细度" @update:model-value="setDraftValue('verbosity', $event)" /></div>
+        <div class="mrow"><span>parallel_tool_calls</span><AppSelect :model-value="paramsDraft.parallelToolCalls" :options="optionalToggleOptions" aria-label="并行工具调用" @update:model-value="setDraftValue('parallelToolCalls', $event)" /></div>
+        <div class="mrow"><span>原生 Web Search</span><input v-model="paramsDraft.webSearch" type="checkbox"></div>
+        <div v-if="paramsDraft.webSearch" class="mrow"><span>Web Search max uses</span><input v-model="paramsDraft.webSearchMaxUses" type="number" min="1"></div>
+        <div class="mrow"><span>原生 Multi-agent</span><input v-model="paramsDraft.multiAgent" type="checkbox"></div>
+        <div v-if="paramsDraft.multiAgent" class="mrow"><span>最大子代理数</span><input v-model="paramsDraft.maxConcurrentSubagents" type="number" min="1"></div>
+        <div class="mrow mrow--stack"><span>extra_headers (JSON)</span><textarea v-model="paramsDraft.extraHeadersJson" rows="3" placeholder="{&quot;X-Custom&quot;: &quot;value&quot;}"></textarea></div>
+        <div class="mrow mrow--stack"><span>extra_body (JSON)</span><textarea v-model="paramsDraft.extraBodyJson" rows="4" placeholder="{&quot;provider_option&quot;: true}"></textarea></div>
+        <p v-if="paramsJsonError" class="hint err">{{ paramsJsonError }}</p>
+        <p class="hint">高级 JSON 不能覆盖认证、消息、模型、system、tools 等结构字段；自动账号登录仍需对应扩展环境，本版仅接受手动 token。</p>
         <div class="pop-actions"><button type="button" class="sec" @click="closeParams">取消</button><button type="button" @click="saveParams">保存</button></div>
       </section>
     </div>

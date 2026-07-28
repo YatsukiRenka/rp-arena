@@ -7,6 +7,18 @@ export type ChannelType =
   | 'deepseek'
   | 'glm'
   | 'openai-compatible'
+  | 'openai-responses'
+  | 'openai-chat-completion'
+  | 'claude-code'
+  | 'google-ai-studio'
+  | 'google-vertex-ai'
+  | 'google-antigravity'
+  | 'google-gemini-cli'
+  | 'github-copilot'
+  | 'openai-codex'
+  | 'xai-grok-build'
+  | 'ollama'
+  | 'zed'
 export type ThinkingMode = 'off' | 'low' | 'medium' | 'high' | 'custom'
 export type OpenAIReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export type OpenAIReasoningMode = 'standard' | 'pro'
@@ -47,6 +59,22 @@ export interface SessionParams {
   temperature?: number
   max_tokens?: number
   stream?: boolean
+  top_k?: number
+  top_p?: number
+  frequency_penalty?: number
+  presence_penalty?: number
+  parallel_tool_calls?: boolean
+  service_tier?: string
+  verbosity?: 'low' | 'medium' | 'high'
+  reasoning_effort?: OpenAIReasoningEffort
+  reasoning_summary?: 'auto' | 'concise' | 'detailed'
+  reasoning_mode?: OpenAIReasoningMode
+  thinking_type?: 'auto' | 'enabled' | 'disabled'
+  api_format?: 'chat' | 'responses' | 'messages'
+  web_search?: Record<string, unknown>
+  multi_agent?: Record<string, unknown>
+  extra_headers?: Record<string, string>
+  extra_body?: Record<string, unknown>
   openai_reasoning_effort?: OpenAIReasoningEffort
   openai_reasoning_mode?: OpenAIReasoningMode
   anthropic_thinking?: AnthropicThinking
@@ -86,8 +114,62 @@ export interface Channel {
   base_url: string
   api_key: string
   models: string[]
+  provider?: string
+  provider_id?: string
+  auth_type?: string
+  project?: string
+  project_id?: string
+  location?: string
+  api_version?: string
+  account_id?: string
+  api_format?: 'chat' | 'responses' | 'messages'
+  zed_upstream_provider?: 'anthropic' | 'open_ai' | 'google' | 'x_ai'
+  use_raw_base_url?: boolean
+  keep_alive?: string | number
+  extra_headers?: Record<string, string>
+  extra_body?: Record<string, unknown>
+  model_options?: Record<string, Record<string, unknown>>
   cc_disguise?: boolean
   ctx1m?: Record<string, boolean>
+}
+
+export interface ProviderTypeDefinition {
+  id: ChannelType
+  label: string
+  protocol: string
+  credential: string
+  manual_auth?: boolean
+  connection_fields?: string[]
+}
+
+export interface ProviderPreset {
+  key: string
+  name: string
+  category: string
+  type: ChannelType
+  base_url: string
+  auth_types: string[]
+  model_ids: string[]
+  auto_fetch_official_models: boolean
+  use_raw_base_url: boolean
+}
+
+export interface ProviderCatalog {
+  schema?: number
+  source: {
+    repository?: string
+    url?: string
+    commit?: string
+    license?: string
+  }
+  counts: {
+    providers: number
+    models: number
+    declared_provider_models?: number
+  }
+  provider_types: ProviderTypeDefinition[]
+  legacy_type_aliases: Record<string, string>
+  providers: ProviderPreset[]
 }
 
 export interface PromptProfile {

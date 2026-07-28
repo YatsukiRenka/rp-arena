@@ -602,10 +602,11 @@ class ProtocolCacheUsageTests(unittest.TestCase):
         self.assertEqual(payload['reasoning_effort'], 'xhigh')
         self.assertEqual(payload['temperature'], 0.7)
 
-    def test_all_six_channel_callers_are_registered(self):
-        self.assertEqual(set(rp_arena.CALLERS), {
-            'openai', 'anthropic', 'gemini', 'deepseek', 'glm', 'openai-compatible',
-        })
+    def test_all_catalog_and_legacy_channel_callers_are_registered(self):
+        self.assertEqual(
+            set(rp_arena.CALLERS),
+            set(rp_arena.SUPPORTED_CHANNEL_TYPES),
+        )
 
 
 if __name__ == '__main__':

@@ -9,22 +9,37 @@
   浏览器打开 http://127.0.0.1:7860 ,右上角「设置」可视化配置渠道/提示词。
 
 渠道协议:
-  openai            → {base_url}/responses                         (官方 Responses API)
-  anthropic         → {base_url}/v1/messages                       (可选 Claude Code 伪装)
-  gemini            → {base_url}/v1beta/interactions               (可回退 GenerateContent)
-  deepseek / glm    → {base_url}/chat/completions                  (各自原生 thinking 字段)
-  openai-compatible → {base_url}/chat/completions                  (不发送厂商私有字段)
+  openai-responses / openai-chat-completion / anthropic / claude-code
+  google-ai-studio / google-vertex-ai / google-antigravity / google-gemini-cli
+  github-copilot / openai-codex / xai-grok-build / ollama / zed
+  以及 openai / gemini / deepseek / glm / openai-compatible 旧配置别名。
 
 流式:默认开启,卡片 ⚙ 可切换;/api/send 统一以 SSE 返回(非流式也走同一事件格式)。
 推理设置按渠道独立保存：OpenAI reasoning、Anthropic adaptive/manual thinking、
-Gemini thinking level/budget、DeepSeek 与 GLM thinking/reasoning_effort。
+Gemini thinking level/budget、DeepSeek 与 Z.AI thinking/reasoning_effort。
 """
 import argparse, csv, datetime as dt, hashlib, io, ipaddress, json, os, re, shutil, subprocess, sys, time, threading, uuid
 import zipfile
 import logging
 from logging.handlers import RotatingFileHandler
+from urllib.parse import quote, urlsplit, urlunsplit
 from flask import Flask, request, jsonify, Response, send_file, render_template, g
 import requests
+from provider_catalog import (
+    CatalogError,
+    SUPPORTED_CHANNEL_TYPES,
+    load_catalog,
+    merge_body,
+    merge_headers,
+    provider_for_channel,
+    provider_semantics,
+    provider_type,
+    public_catalog,
+    resolve_request_options,
+    validate_channel,
+    validate_extra_body,
+    validate_extra_headers,
+)
 from storage_location import (
     StorageLocationError,
     ensure_storage_root,
@@ -34,7 +49,7 @@ from storage_location import (
 )
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.1.0'
+APP_VERSION = '2.2.0-alpha.1'
 
 
 def _runtime_storage(*, frozen=None, executable=None, module_file=None,
@@ -449,7 +464,7 @@ def legacy_thinking_of(params):
 # Historical name kept for integrations importing the helper directly.
 think_of = legacy_thinking_of
 
-# ---------- 六类渠道调用(统一产出文本增量迭代器;末尾可产出 {'usage':...} 统计) ----------
+# ---------- 统一渠道调用(统一产出文本增量迭代器;末尾可产出 {'usage':...} 统计) ----------
 
 def _token_count(value):
     try:
@@ -642,9 +657,93 @@ def _openai_terminal_error(response, status):
 def _raise_http(response):
     raise UpstreamHTTPError(response.status_code, response.text)
 
+
+def _channel_base_url(ch):
+    configured = str(ch.get('base_url') or '').strip()
+    if configured:
+        return configured.rstrip('/')
+    preset = provider_for_channel(ch, RESOURCE_ROOT)
+    base = str((preset or {}).get('baseUrl') or '').strip()
+    if not base:
+        raise ValueError('渠道缺少 base_url')
+    return base.rstrip('/')
+
+
+def _api_endpoint(ch, suffix, version=None):
+    """Accept both legacy URLs containing /v1 and catalog service-root URLs."""
+    base = _channel_base_url(ch)
+    suffix = '/' + str(suffix or '').lstrip('/')
+    if base.lower().endswith(suffix.lower()):
+        return base
+    preset = provider_for_channel(ch, RESOURCE_ROOT)
+    if version and not bool((preset or {}).get('useRawBaseUrl')):
+        parsed = urlsplit(base)
+        path = parsed.path.rstrip('/')
+        if not re.search(r'/v\d+(?:(?:alpha|beta)\d*)?$', path, re.I):
+            path += '/' + version.strip('/')
+            base = urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+    return base.rstrip('/') + suffix
+
+
+def _resolved_extra_headers(params):
+    value = params.get('_rp_extra_headers')
+    return value if isinstance(value, dict) else {}
+
+
+def _resolved_extra_body(params):
+    value = params.get('_rp_extra_body')
+    return value if isinstance(value, dict) else {}
+
+
+def _with_catalog_headers(base, params):
+    merged = dict(base)
+    adapter = params.get('_rp_adapter_headers')
+    if isinstance(adapter, dict):
+        for name, value in adapter.items():
+            for existing in list(merged):
+                if existing.lower() == str(name).lower():
+                    merged.pop(existing, None)
+            if value is not None:
+                merged[str(name)] = str(value)
+    return merge_headers(merged, _resolved_extra_headers(params))
+
+
+def _with_catalog_body(base, params):
+    merged = dict(base)
+    adapter = params.get('_rp_adapter_body')
+    if isinstance(adapter, dict):
+        merged.update(adapter)
+    merged = merge_body(merged, _resolved_extra_body(params))
+    remove = params.get('_rp_remove_body_keys')
+    if isinstance(remove, (list, tuple, set)):
+        for key in remove:
+            merged.pop(str(key), None)
+    return merged
+
+
+def _request_params(ch, model, params):
+    resolved = resolve_request_options(ch, model, params, RESOURCE_ROOT)
+    out = dict(resolved['params'])
+    for key in list(out):
+        if str(key).startswith('_rp_'):
+            out.pop(key, None)
+    out['_rp_extra_headers'] = resolved['extra_headers']
+    out['_rp_extra_body'] = resolved['extra_body']
+    out['_rp_model_config'] = resolved['model']
+    out['_rp_provider'] = resolved['provider']
+    out['_rp_provider_type'] = resolved['type']
+    out['_rp_semantics'] = resolved['semantics']
+    return out
+
+
+def call_channel(ch, model, params, system, messages, stream):
+    resolved_params = _request_params(ch, model, params)
+    return caller_for(ch)(ch, model, resolved_params, system, messages, stream)
+
+
 def call_openai(ch, model, params, system, messages, stream):
     """Official OpenAI Responses API, including GPT-5 reasoning controls."""
-    url = ch['base_url'].rstrip('/') + '/responses'
+    url = _api_endpoint(ch, 'responses', version='v1')
     payload = {
         'model': model,
         'input': messages,
@@ -654,23 +753,51 @@ def call_openai(ch, model, params, system, messages, stream):
         payload['instructions'] = system
     if 'max_tokens' in params:
         payload['max_output_tokens'] = params['max_tokens']
+    for source, target in (
+        ('temperature', 'temperature'), ('top_p', 'top_p'),
+        ('parallel_tool_calls', 'parallel_tool_calls'),
+        ('service_tier', 'service_tier'),
+    ):
+        if source in params:
+            payload[target] = params[source]
 
-    effort = params.get('openai_reasoning_effort')
+    effort = params.get('openai_reasoning_effort', params.get('reasoning_effort'))
     if effort not in OPENAI_REASONING_EFFORTS:
         effort = _legacy_openai_effort(params)
-    mode = params.get('openai_reasoning_mode')
+    mode = params.get('openai_reasoning_mode', params.get('reasoning_mode'))
+    summary = params.get('reasoning_summary')
     reasoning = {}
     if effort in OPENAI_REASONING_EFFORTS:
         reasoning['effort'] = effort
     if mode in ('standard', 'pro'):
         reasoning['mode'] = mode
+    if summary in ('auto', 'concise', 'detailed'):
+        reasoning['summary'] = summary
     if reasoning:
         payload['reasoning'] = reasoning
+    verbosity = params.get('verbosity')
+    if verbosity in ('low', 'medium', 'high'):
+        payload['text'] = {'verbosity': verbosity}
+    multi_agent = params.get('multi_agent')
+    if isinstance(multi_agent, dict) and multi_agent.get('enabled') is True:
+        payload['multi_agent'] = {'enabled': True}
+        concurrent = multi_agent.get('maxConcurrentSubagents')
+        if isinstance(concurrent, int) and concurrent > 0:
+            payload['multi_agent']['max_concurrent_subagents'] = concurrent
+        if isinstance(payload.get('reasoning'), dict):
+            payload['reasoning'].pop('summary', None)
+    web_search = params.get('web_search')
+    if isinstance(web_search, dict) and web_search.get('enabled') is True:
+        tool = {'type': 'web_search'}
+        if isinstance(web_search.get('maxUses'), int):
+            tool['max_uses'] = web_search['maxUses']
+        payload['tools'] = [tool]
+    payload = _with_catalog_body(payload, params)
 
-    headers = {
+    headers = _with_catalog_headers({
         'Authorization': f"Bearer {ch['api_key']}",
         'Content-Type': 'application/json',
-    }
+    }, params)
     if stream:
         payload['stream'] = True
         r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
@@ -721,13 +848,26 @@ def call_openai(ch, model, params, system, messages, stream):
 
 
 def call_openai_compatible(ch, model, params, system, messages, stream):
-    url = ch['base_url'].rstrip('/') + '/chat/completions'
+    url = _api_endpoint(ch, 'chat/completions', version='v1')
     payload = {'model': model, 'messages': [{'role': 'system', 'content': system}] + messages}
-    if 'temperature' in params:
-        payload['temperature'] = params['temperature']
-    if 'max_tokens' in params:
-        payload['max_tokens'] = params['max_tokens']
-    headers = {'Authorization': f"Bearer {ch['api_key']}", 'Content-Type': 'application/json'}
+    for source, target in (
+        ('temperature', 'temperature'), ('max_tokens', 'max_tokens'),
+        ('top_k', 'top_k'), ('top_p', 'top_p'),
+        ('frequency_penalty', 'frequency_penalty'),
+        ('presence_penalty', 'presence_penalty'),
+        ('parallel_tool_calls', 'parallel_tool_calls'),
+        ('service_tier', 'service_tier'),
+    ):
+        if source in params:
+            payload[target] = params[source]
+    effort = params.get('reasoning_effort')
+    if effort in OPENAI_REASONING_EFFORTS:
+        payload['reasoning_effort'] = effort
+    payload = _with_catalog_body(payload, params)
+    headers = _with_catalog_headers({
+        'Authorization': f"Bearer {ch['api_key']}",
+        'Content-Type': 'application/json',
+    }, params)
     if stream:
         payload['stream'] = True
         payload['stream_options'] = {'include_usage': True}
@@ -779,7 +919,7 @@ def call_openai_compatible(ch, model, params, system, messages, stream):
 def _call_vendor_chat_completions(ch, model, params, system, messages, stream,
                                   provider, thinking=None, reasoning_effort=None,
                                   omit_temperature_when_thinking=False):
-    url = ch['base_url'].rstrip('/') + '/chat/completions'
+    url = _api_endpoint(ch, 'chat/completions', version='v1')
     payload = {
         'model': model,
         'messages': [{'role': 'system', 'content': system}] + messages,
@@ -793,11 +933,19 @@ def _call_vendor_chat_completions(ch, model, params, system, messages, stream,
         payload['thinking'] = {'type': thinking}
     if reasoning_effort:
         payload['reasoning_effort'] = reasoning_effort
+    for source, target in (
+        ('top_k', 'top_k'), ('top_p', 'top_p'),
+        ('frequency_penalty', 'frequency_penalty'),
+        ('presence_penalty', 'presence_penalty'),
+    ):
+        if source in params:
+            payload[target] = params[source]
+    payload = _with_catalog_body(payload, params)
 
-    headers = {
+    headers = _with_catalog_headers({
         'Authorization': f"Bearer {ch['api_key']}",
         'Content-Type': 'application/json',
-    }
+    }, params)
     if stream:
         payload['stream'] = True
         payload['stream_options'] = {'include_usage': True}
@@ -889,6 +1037,12 @@ ANTHROPIC_EFFORTS = {'low', 'medium', 'high', 'xhigh', 'max'}
 
 def _anthropic_thinking(params):
     selected = params.get('anthropic_thinking')
+    if selected is None:
+        selected = params.get('thinking_type')
+        if selected == 'auto':
+            selected = 'adaptive'
+        elif selected == 'enabled':
+            selected = 'manual'
     if selected == 'adaptive':
         thinking = {'type': 'adaptive'}
         display = params.get('anthropic_thinking_display')
@@ -898,7 +1052,9 @@ def _anthropic_thinking(params):
     if selected == 'disabled':
         return {'type': 'disabled'}, 0
     if selected == 'manual':
-        budget = _token_count(params.get('anthropic_thinking_budget')) or 4096
+        budget = _token_count(
+            params.get('anthropic_thinking_budget', params.get('thinking_budget'))
+        ) or 4096
         return {'type': 'enabled', 'budget_tokens': budget}, budget
 
     # Existing cards used a shared, provider-agnostic thinking setting. Keep them
@@ -913,26 +1069,53 @@ def _anthropic_thinking(params):
 
 
 def call_anthropic(ch, model, params, system, messages, stream):
-    url = ch['base_url'].rstrip('/') + '/v1/messages'
+    url = _api_endpoint(ch, 'messages', version='v1')
     thinking, budget = _anthropic_thinking(params)
     max_tokens = int(params.get('max_tokens', 2000))
     payload = {'model': model, 'messages': messages, 'max_tokens': max_tokens}
-    disguise = ch.get('cc_disguise', True)
+    if 'cc_disguise' in ch:
+        disguise = bool(ch.get('cc_disguise'))
+    elif ch.get('provider') or ch.get('provider_id'):
+        disguise = provider_type(ch) == 'claude-code'
+    else:
+        disguise = True
     payload['system'] = ([{'type': 'text', 'text': CC_SYSTEM}, {'type': 'text', 'text': system}]
                          if disguise else system)
     if thinking:
         payload['thinking'] = thinking
         if thinking.get('type') == 'enabled':
             payload['max_tokens'] = max(max_tokens, budget + 2000)
-    effort = params.get('anthropic_effort')
+    effort = params.get('anthropic_effort', params.get('reasoning_effort'))
     if effort in ANTHROPIC_EFFORTS:
         payload['output_config'] = {'effort': effort}
     if (not thinking or thinking.get('type') == 'disabled') and 'temperature' in params:
         payload['temperature'] = params['temperature']
+    for source, target in (('top_k', 'top_k'), ('top_p', 'top_p')):
+        if source in params:
+            payload[target] = params[source]
+    web_search = params.get('web_search')
+    if isinstance(web_search, dict) and web_search.get('enabled') is True:
+        tool = {'type': 'web_search_20250305', 'name': 'web_search'}
+        if isinstance(web_search.get('maxUses'), int):
+            tool['max_uses'] = web_search['maxUses']
+        allowed, blocked = web_search.get('allowedDomains'), web_search.get('blockedDomains')
+        if isinstance(allowed, list) and allowed:
+            tool['allowed_domains'] = allowed
+        elif isinstance(blocked, list) and blocked:
+            tool['blocked_domains'] = blocked
+        if isinstance(web_search.get('userLocation'), dict):
+            tool['user_location'] = web_search['userLocation']
+        payload['tools'] = [tool]
+    payload = _with_catalog_body(payload, params)
     key = ch['api_key']
     headers = {'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'}
     betas = []
-    if key.startswith('sk-ant-oat'):
+    claude_code_auth = (
+        provider_type(ch) == 'claude-code'
+        or ch.get('auth_type') == 'claude-code'
+        or key.startswith('sk-ant-oat')
+    )
+    if claude_code_auth:
         headers['Authorization'] = f'Bearer {key}'
         betas += ['oauth-2025-04-20', 'claude-code-20250219']
     else:
@@ -944,8 +1127,26 @@ def call_anthropic(ch, model, params, system, messages, stream):
     if betas:
         headers['anthropic-beta'] = ','.join(betas)
     if disguise:
-        headers['user-agent'] = 'claude-cli/2.1.6 (external, cli)'
+        headers['user-agent'] = 'claude-cli/2.1.161 (external, cli)'
         headers['x-app'] = 'cli'
+        headers['anthropic-dangerous-direct-browser-access'] = 'true'
+    if provider_type(ch) == 'claude-code':
+        headers.update({
+            'Accept': 'text/event-stream' if stream else 'application/json',
+            'Accept-Encoding': 'identity' if stream else 'gzip, deflate, br, zstd',
+            'X-Stainless-Lang': 'js',
+            'X-Stainless-Package-Version': '0.94.0',
+            'X-Stainless-OS': 'Linux',
+            'X-Stainless-Arch': 'arm64',
+            'X-Stainless-Runtime': 'node',
+            'X-Stainless-Runtime-Version': 'v24.3.0',
+            'X-Stainless-Retry-Count': '0',
+            'X-Stainless-Timeout': '600',
+            'x-client-request-id': str(uuid.uuid4()),
+        })
+        if stream:
+            headers['x-stainless-helper-method'] = 'stream'
+    headers = _with_catalog_headers(headers, params)
     if stream:
         payload['stream'] = True
         r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
@@ -983,10 +1184,7 @@ def call_anthropic(ch, model, params, system, messages, stream):
         out.append({'usage': usage})
     return iter(out)
 
-def call_gemini_generate_content(ch, model, params, system, messages, stream):
-    # 统一走 SSE 路由:官方两种形式都支持,部分中转只实现 alt=sse 这一条;
-    # 非流式场景把流聚合成整段返回。
-    url = ch['base_url'].rstrip('/') + f'/v1beta/models/{model}:streamGenerateContent?alt=sse'
+def _gemini_generate_payload(model, params, system, messages):
     contents = [{'role': 'user' if m['role'] == 'user' else 'model',
                  'parts': [{'text': m['content']}]} for m in messages]
     gen_cfg = {}
@@ -994,52 +1192,90 @@ def call_gemini_generate_content(ch, model, params, system, messages, stream):
         gen_cfg['temperature'] = params['temperature']
     if 'max_tokens' in params:
         gen_cfg['maxOutputTokens'] = params['max_tokens']
+    if 'top_k' in params:
+        gen_cfg['topK'] = params['top_k']
+    if 'top_p' in params:
+        gen_cfg['topP'] = params['top_p']
     budget = params.get('gemini_thinking_budget')
     if budget is None:
-        legacy_mode, legacy_budget = legacy_thinking_of(params)
-        if legacy_mode == 'off':
+        thinking_type = params.get('thinking_type')
+        if thinking_type == 'disabled':
             budget = 0
-        elif legacy_mode:
-            budget = legacy_budget
+        elif params.get('thinking_budget') is not None:
+            budget = params.get('thinking_budget')
+        else:
+            legacy_mode, legacy_budget = legacy_thinking_of(params)
+            if legacy_mode == 'off':
+                budget = 0
+            elif legacy_mode:
+                budget = legacy_budget
     if budget is not None:
         gen_cfg['thinkingConfig'] = {'thinkingBudget': _token_count(budget)}
-    payload = {'contents': contents, 'systemInstruction': {'parts': [{'text': system}]}}
+    effort = params.get('reasoning_effort')
+    if effort in ('minimal', 'low', 'medium', 'high'):
+        thinking = gen_cfg.setdefault('thinkingConfig', {})
+        thinking['thinkingLevel'] = effort.upper()
+        if params.get('thinking_type') != 'disabled':
+            thinking['includeThoughts'] = True
+    payload = {'contents': contents}
+    if system:
+        payload['systemInstruction'] = {'parts': [{'text': system}]}
     if gen_cfg:
         payload['generationConfig'] = gen_cfg
-    headers = {'x-goog-api-key': ch['api_key'], 'Content-Type': 'application/json'}
-    r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
-    if r.status_code != 200:
-        _raise_http(r)
-    def g():
-        usage_parts = {}
-        for d in sse_lines(r):
-            um = d.get('usageMetadata')
-            if um:
-                usage_parts.update({
-                    key: value for key, value in um.items() if value is not None
-                })
-            try:
-                for p in d['candidates'][0]['content']['parts']:
-                    if p.get('text') and not p.get('thought'):
-                        yield p['text']
-            except (KeyError, IndexError):
-                pass
-        if usage_parts:
-            usage = _gemini_usage(usage_parts)
-            _debug_usage('gemini', ch.get('id', ''), model, usage_parts, usage)
-            yield {'usage': usage}
+    return payload
+
+
+def _gemini_stream_result(response, ch, model, provider='gemini', unwrap=False):
+    usage_parts = {}
+    for event in sse_lines(response):
+        data = event.get('response') if unwrap and isinstance(event.get('response'), dict) else event
+        um = data.get('usageMetadata') if isinstance(data, dict) else None
+        if um:
+            usage_parts.update({key: value for key, value in um.items() if value is not None})
+        try:
+            for part in data['candidates'][0]['content']['parts']:
+                if part.get('text') and not part.get('thought'):
+                    yield part['text']
+        except (KeyError, IndexError, TypeError):
+            pass
+    if usage_parts:
+        usage = _gemini_usage(usage_parts)
+        _debug_usage(provider, ch.get('id', ''), model, usage_parts, usage)
+        yield {'usage': usage}
+
+
+def _stream_or_collect(iterator, stream):
     if stream:
-        return g()
+        return iterator
     chunks, meta = [], None
-    for c in g():
-        if isinstance(c, dict):
-            meta = c
+    for chunk in iterator:
+        if isinstance(chunk, dict):
+            meta = chunk
         else:
-            chunks.append(c)
+            chunks.append(chunk)
     out = [''.join(chunks)]
     if meta:
         out.append(meta)
     return iter(out)
+
+
+def call_gemini_generate_content(ch, model, params, system, messages, stream):
+    model_id = str(model).removeprefix('models/')
+    suffix = f'models/{quote(model_id, safe="-._~")}:streamGenerateContent?alt=sse'
+    if ch.get('type', 'gemini') == 'gemini':
+        url = _channel_base_url(ch) + '/v1beta/' + suffix
+    else:
+        url = _api_endpoint(ch, suffix, version='v1beta')
+    payload = _with_catalog_body(
+        _gemini_generate_payload(model_id, params, system, messages), params,
+    )
+    headers = _with_catalog_headers({
+        'x-goog-api-key': ch['api_key'], 'Content-Type': 'application/json',
+    }, params)
+    r = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+    if r.status_code != 200:
+        _raise_http(r)
+    return _stream_or_collect(_gemini_stream_result(r, ch, model), stream)
 
 def _gemini_interaction_usage(event):
     candidates = [
@@ -1067,7 +1303,10 @@ def _gemini_interaction_step_text(step):
 
 def call_gemini_interactions(ch, model, params, system, messages, stream):
     """Official Gemini Interactions API, the current recommended Gemini surface."""
-    url = ch['base_url'].rstrip('/') + '/v1beta/interactions'
+    if ch.get('type', 'gemini') == 'gemini':
+        url = _channel_base_url(ch) + '/v1beta/interactions'
+    else:
+        url = _api_endpoint(ch, 'interactions', version='v1beta')
     inputs = []
     for message in messages:
         role = 'model_output' if message.get('role') == 'assistant' else 'user_input'
@@ -1081,7 +1320,11 @@ def call_gemini_interactions(ch, model, params, system, messages, stream):
         generation_config['temperature'] = params['temperature']
     if 'max_tokens' in params:
         generation_config['max_output_tokens'] = params['max_tokens']
-    thinking_level = params.get('gemini_thinking_level')
+    if 'top_k' in params:
+        generation_config['top_k'] = params['top_k']
+    if 'top_p' in params:
+        generation_config['top_p'] = params['top_p']
+    thinking_level = params.get('gemini_thinking_level', params.get('reasoning_effort'))
     if thinking_level not in ('minimal', 'low', 'medium', 'high'):
         legacy_mode, _ = legacy_thinking_of(params)
         if legacy_mode in ('low', 'medium', 'high'):
@@ -1103,10 +1346,11 @@ def call_gemini_interactions(ch, model, params, system, messages, stream):
         payload['system_instruction'] = system
     if generation_config:
         payload['generation_config'] = generation_config
-    headers = {
+    payload = _with_catalog_body(payload, params)
+    headers = _with_catalog_headers({
         'x-goog-api-key': ch['api_key'],
         'Content-Type': 'application/json',
-    }
+    }, params)
 
     if stream:
         payload['stream'] = True
@@ -1156,6 +1400,418 @@ def call_gemini(ch, model, params, system, messages, stream):
     return call_gemini_interactions(ch, model, params, system, messages, stream)
 
 
+def call_google_ai_studio(ch, model, params, system, messages, stream):
+    return call_gemini_generate_content(ch, model, params, system, messages, stream)
+
+
+def _vertex_channel(ch, location):
+    out = dict(ch)
+    parsed = urlsplit(_channel_base_url(ch))
+    if parsed.hostname == 'aiplatform.googleapis.com' and location != 'global':
+        netloc = f'{location}-aiplatform.googleapis.com'
+        if parsed.port:
+            netloc += f':{parsed.port}'
+        out['base_url'] = urlunsplit(
+            (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
+        )
+    return out
+
+
+def call_google_vertex_ai(ch, model, params, system, messages, stream):
+    project = str(ch.get('project') or ch.get('project_id') or '').strip()
+    location = str(ch.get('location') or 'global').strip().lower()
+    if not project:
+        raise ValueError('Google Vertex AI 手动令牌模式需要 project')
+    model_id = str(model).removeprefix('models/')
+    target = _vertex_channel(ch, location)
+    suffix = (
+        f'projects/{quote(project, safe="-._~")}/locations/'
+        f'{quote(location, safe="-._~")}/publishers/google/models/'
+        f'{quote(model_id, safe="-._~")}:streamGenerateContent?alt=sse'
+    )
+    url = _api_endpoint(target, suffix, version=str(ch.get('api_version') or 'v1'))
+    payload = _with_catalog_body(
+        _gemini_generate_payload(model_id, params, system, messages), params,
+    )
+    headers = _with_catalog_headers({
+        'Authorization': f"Bearer {ch['api_key']}", 'Content-Type': 'application/json',
+    }, params)
+    response = requests.post(url, json=payload, headers=headers, timeout=600, stream=True)
+    if response.status_code != 200:
+        _raise_http(response)
+    return _stream_or_collect(
+        _gemini_stream_result(response, ch, model, provider='vertex-ai'), stream,
+    )
+
+
+def _code_assist_model(channel_type, model, params):
+    model_id = str(model).strip()
+    lower = model_id.lower()
+    effort = params.get('reasoning_effort')
+    if effort not in ('minimal', 'low', 'medium', 'high'):
+        effort = None
+    if channel_type == 'google-gemini-cli':
+        if 'claude' in lower:
+            raise ValueError('Google Gemini CLI 不支持 Claude 模型，请使用 Google Antigravity')
+        if 'gemini-3' in lower:
+            match = re.search(r'-(minimal|low|medium|high)$', model_id, re.I)
+            if match:
+                effort = effort or match.group(1).lower()
+                model_id = model_id[:match.start()]
+            if not re.search(r'-preview(?:-customtools)?$', model_id, re.I):
+                model_id += '-preview'
+            effort = effort or 'low'
+        return model_id, effort
+    if 'claude' in lower:
+        base = re.sub(r'-thinking$', '', model_id, flags=re.I)
+        return (base + '-thinking' if 'opus' in base.lower() else base), effort
+    if re.match(r'^gemini-3(?:\.\d+)?-pro', lower):
+        base = re.sub(r'-(minimal|low|medium|high)$', '', model_id, flags=re.I)
+        effort = effort or 'high'
+        if re.match(r'^gemini-3\.1-pro(?:$|-)', base, re.I):
+            return ('gemini-3.1-pro-low' if effort == 'low' else 'gemini-pro-agent'), effort
+        return f'{base}-{effort}', effort
+    if 'gemini-3' in lower:
+        return model_id, effort or 'high'
+    return model_id, effort
+
+
+def call_google_code_assist(ch, model, params, system, messages, stream):
+    channel_type = provider_type(ch)
+    project = str(ch.get('project') or ch.get('project_id') or '').strip()
+    if not project:
+        raise ValueError(f'{channel_type} 手动令牌模式需要 project')
+    request_model, thinking_level = _code_assist_model(channel_type, model, params)
+    inner = _gemini_generate_payload(request_model, params, system, messages)
+    if thinking_level:
+        thinking = inner.setdefault('generationConfig', {}).setdefault('thinkingConfig', {})
+        thinking['thinkingLevel'] = thinking_level.upper()
+        thinking['includeThoughts'] = True
+    body = {
+        'project': project, 'model': request_model, 'request': inner,
+        'requestType': 'agent',
+    }
+    if channel_type == 'google-antigravity':
+        body.update({'userAgent': 'antigravity', 'requestId': 'agent-' + str(uuid.uuid4())})
+        user_agent = 'antigravity/1.13.2 windows/amd64'
+    else:
+        user_agent = 'GeminiCLI/0.1.5 (Windows; AMD64)'
+    body = _with_catalog_body(body, params)
+    headers = _with_catalog_headers({
+        'Authorization': f"Bearer {ch['api_key']}",
+        'Content-Type': 'application/json', 'User-Agent': user_agent,
+    }, params)
+    response = requests.post(
+        _api_endpoint(ch, 'v1internal:streamGenerateContent?alt=sse'),
+        json=body, headers=headers, timeout=600, stream=True,
+    )
+    if response.status_code != 200:
+        _raise_http(response)
+    return _stream_or_collect(
+        _gemini_stream_result(response, ch, model, provider=channel_type, unwrap=True),
+        stream,
+    )
+
+
+def _adapter_params(params, *, headers=None, body=None, remove=()):
+    out = dict(params)
+    if headers:
+        out['_rp_adapter_headers'] = dict(headers)
+    if body:
+        out['_rp_adapter_body'] = dict(body)
+    if remove:
+        out['_rp_remove_body_keys'] = tuple(remove)
+    return out
+
+
+def call_github_copilot(ch, model, params, system, messages, stream):
+    api_format = str(ch.get('api_format') or params.get('api_format') or '').strip().lower()
+    if api_format not in ('chat', 'responses', 'messages'):
+        api_format = 'messages' if 'claude' in str(model).lower() else 'chat'
+    headers = {
+        'Authorization': f"Bearer {ch['api_key']}", 'x-api-key': None,
+        'User-Agent': 'opencode/1.1.28 ai-sdk/provider-utils/3.0.20 runtime/bun/1.3.5',
+        'Openai-Intent': 'conversation-edits', 'X-GitHub-Api-Version': '2026-06-01',
+        'x-initiator': 'agent' if messages and messages[-1].get('role') == 'assistant' else 'user',
+    }
+    adapted = _adapter_params(params, headers=headers)
+    if api_format == 'responses':
+        return call_openai(ch, model, adapted, system, messages, stream)
+    if api_format == 'messages':
+        headers['anthropic-beta'] = 'interleaved-thinking-2025-05-14'
+        target = dict(ch)
+        target['cc_disguise'] = False
+        return call_anthropic(
+            target, model, _adapter_params(params, headers=headers),
+            system, messages, stream,
+        )
+    return call_openai_compatible(ch, model, adapted, system, messages, stream)
+
+
+def call_openai_codex(ch, model, params, system, messages, stream):
+    session_id = str(uuid.uuid4())
+    headers = {
+        'Authorization': f"Bearer {ch['api_key']}",
+        'User-Agent': (
+            'codex-tui/0.135.0 (Mac OS 26.5.0; arm64) '
+            'iTerm.app/3.6.10 (codex-tui; 0.135.0)'
+        ),
+        'Connection': 'Keep-Alive', 'Session_id': session_id,
+        'Conversation_id': session_id, 'Originator': 'codex-tui',
+    }
+    account_id = str(ch.get('account_id') or '').strip()
+    if account_id:
+        headers['Chatgpt-Account-Id'] = account_id
+    adapted = dict(params)
+    for key in ('max_tokens', 'temperature', 'top_p', 'frequency_penalty', 'presence_penalty'):
+        adapted.pop(key, None)
+    adapted = _adapter_params(
+        adapted, headers=headers, body={'include': ['reasoning.encrypted_content']},
+        remove=(
+            'user', 'metadata', 'prompt_cache_retention', 'safety_identifier',
+            'stream_options', 'max_output_tokens', 'max_completion_tokens',
+            'temperature', 'top_p', 'frequency_penalty', 'presence_penalty',
+        ),
+    )
+    return _stream_or_collect(
+        call_openai(ch, model, adapted, system, messages, True), stream,
+    )
+
+
+def call_xai_grok_build(ch, model, params, system, messages, stream):
+    target = dict(ch)
+    base = _channel_base_url(ch)
+    if base.rstrip('/') in ('https://api.x.ai', 'https://api.x.ai/v1') and not ch.get('use_raw_base_url'):
+        target['base_url'] = 'https://cli-chat-proxy.grok.com/v1'
+    adapted = _adapter_params(params, headers={
+        'Authorization': f"Bearer {ch['api_key']}",
+        'X-XAI-Token-Auth': 'xai-grok-cli', 'x-grok-client-version': '0.2.93',
+        'User-Agent': 'xai-grok-workspace/0.2.93',
+        'x-grok-conv-id': str(uuid.uuid4()),
+        'x-grok-source': 'vscode-unify-chat-provider',
+    })
+    return call_openai(target, model, adapted, system, messages, stream)
+
+
+def json_lines(response):
+    for raw in response.iter_lines(decode_unicode=False):
+        if not raw:
+            continue
+        try:
+            value = json.loads(raw.decode('utf-8', errors='replace'))
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(value, dict):
+            yield value
+
+
+def call_ollama(ch, model, params, system, messages, stream):
+    payload_messages = ([{'role': 'system', 'content': system}] if system else []) + messages
+    options = {}
+    for source, target in (
+        ('temperature', 'temperature'), ('max_tokens', 'num_predict'),
+        ('top_k', 'top_k'), ('top_p', 'top_p'),
+    ):
+        if source in params:
+            options[target] = params[source]
+    payload = {'model': model, 'messages': payload_messages, 'stream': bool(stream)}
+    if options:
+        payload['options'] = options
+    if ch.get('keep_alive') is not None:
+        payload['keep_alive'] = ch['keep_alive']
+    payload = _with_catalog_body(payload, params)
+    headers = {'Content-Type': 'application/json'}
+    if ch.get('api_key'):
+        headers['Authorization'] = f"Bearer {ch['api_key']}"
+    response = requests.post(
+        _api_endpoint(ch, 'chat'), json=payload,
+        headers=_with_catalog_headers(headers, params),
+        timeout=600, stream=bool(stream),
+    )
+    if response.status_code != 200:
+        _raise_http(response)
+    if stream:
+        def generate():
+            usage = None
+            last_event = {}
+            for event in json_lines(response):
+                last_event = event
+                if event.get('error'):
+                    raise UpstreamTerminalError(str(event['error']))
+                content = (event.get('message') or {}).get('content')
+                if isinstance(content, str) and content:
+                    yield content
+                if event.get('done'):
+                    usage = _usage(event.get('prompt_eval_count'), event.get('eval_count'))
+            if usage:
+                _debug_usage('ollama', ch.get('id', ''), model, last_event, usage)
+                yield {'usage': usage}
+        return generate()
+    data = response.json()
+    if data.get('error'):
+        raise UpstreamTerminalError(str(data['error']))
+    out = [str((data.get('message') or {}).get('content') or '')]
+    if data.get('prompt_eval_count') is not None or data.get('eval_count') is not None:
+        usage = _usage(data.get('prompt_eval_count'), data.get('eval_count'))
+        _debug_usage('ollama', ch.get('id', ''), model, data, usage)
+        out.append({'usage': usage})
+    return iter(out)
+
+
+def _zed_cloud_base(ch):
+    base = _channel_base_url(ch)
+    return 'https://cloud.zed.dev' if base.rstrip('/') == 'https://zed.dev' else base
+
+
+def _zed_upstream_provider(ch, model):
+    configured = str(ch.get('zed_upstream_provider') or '').strip().lower()
+    if configured in ('anthropic', 'open_ai', 'google', 'x_ai'):
+        return configured
+    lowered = str(model).lower()
+    if 'claude' in lowered:
+        return 'anthropic'
+    if 'gemini' in lowered:
+        return 'google'
+    if 'grok' in lowered:
+        return 'x_ai'
+    return 'open_ai'
+
+
+def _zed_provider_request(upstream, model, params, system, messages, thread_id):
+    if upstream == 'anthropic':
+        payload = {
+            'model': model, 'max_tokens': int(params.get('max_tokens', 4096)),
+            'messages': messages, 'temperature': params.get('temperature', 1),
+        }
+        if system:
+            payload['system'] = system
+        return payload
+    if upstream == 'google':
+        payload = _gemini_generate_payload(model, params, system, messages)
+        payload['model'] = f"models/{str(model).removeprefix('models/')}"
+        return payload
+    if upstream == 'x_ai':
+        return {
+            'model': model,
+            'messages': ([{'role': 'system', 'content': system}] if system else []) + messages,
+            'stream': True, 'stream_options': {'include_usage': True},
+            'temperature': params.get('temperature', 1),
+        }
+    reasoning = {}
+    effort = params.get('reasoning_effort')
+    if effort in OPENAI_REASONING_EFFORTS and effort != 'none':
+        reasoning = {'effort': effort, 'summary': 'auto'}
+    payload = {
+        'model': model,
+        'input': ([{'role': 'system', 'content': system}] if system else []) + messages,
+        'store': False, 'stream': True, 'prompt_cache_key': thread_id,
+    }
+    if reasoning:
+        payload['reasoning'] = reasoning
+        payload['include'] = ['reasoning.encrypted_content']
+    return payload
+
+
+def _zed_event_text(upstream, event):
+    if upstream == 'anthropic':
+        if event.get('type') == 'content_block_start':
+            block = event.get('content_block') or {}
+            return block.get('text') if block.get('type') == 'text' else None
+        if event.get('type') == 'content_block_delta':
+            delta = event.get('delta') or {}
+            return delta.get('text') if delta.get('type') == 'text_delta' else None
+    elif upstream == 'open_ai' and event.get('type') == 'response.output_text.delta':
+        return event.get('delta')
+    elif upstream == 'x_ai':
+        try:
+            return event['choices'][0]['delta'].get('content')
+        except (KeyError, IndexError, TypeError):
+            return None
+    elif upstream == 'google':
+        try:
+            return ''.join(
+                str(part.get('text') or '')
+                for part in event['candidates'][0]['content']['parts']
+                if not part.get('thought')
+            )
+        except (KeyError, IndexError, TypeError):
+            return None
+    return None
+
+
+def _zed_event_usage(upstream, event):
+    if upstream == 'anthropic':
+        raw = (
+            (event.get('message') or {}).get('usage')
+            if event.get('type') == 'message_start' else event.get('usage')
+        )
+        return _anthropic_usage(raw) if raw else None
+    if upstream == 'open_ai':
+        raw = (event.get('response') or {}).get('usage')
+        return _openai_usage(raw) if raw else None
+    if upstream == 'x_ai':
+        raw = event.get('usage')
+        return _openai_usage(raw) if raw else None
+    raw = event.get('usageMetadata')
+    return _gemini_usage(raw) if raw else None
+
+
+def call_zed(ch, model, params, system, messages, stream):
+    upstream = _zed_upstream_provider(ch, model)
+    thread_id = str(uuid.uuid4())
+    body = _with_catalog_body({
+        'thread_id': thread_id, 'prompt_id': str(uuid.uuid4()),
+        'provider': upstream, 'model': model,
+        'provider_request': _zed_provider_request(
+            upstream, model, params, system, messages, thread_id,
+        ),
+    }, params)
+    headers = _with_catalog_headers({
+        'Authorization': f"Bearer {ch['api_key']}", 'Content-Type': 'application/json',
+        'x-zed-version': '1.13.0',
+        'x-zed-client-supports-status-messages': 'true',
+        'x-zed-client-supports-stream-ended-request-completion-status': 'true',
+    }, params)
+    response = requests.post(
+        _zed_cloud_base(ch).rstrip('/') + '/completions',
+        json=body, headers=headers, timeout=600, stream=True,
+    )
+    if response.status_code != 200:
+        _raise_http(response)
+
+    def generate():
+        usage, stream_ended = None, False
+        for envelope in json_lines(response):
+            if 'status' in envelope:
+                status = envelope['status']
+                if status == 'stream_ended' or (
+                    isinstance(status, dict) and 'stream_ended' in status
+                ):
+                    stream_ended = True
+                failed = status.get('failed') if isinstance(status, dict) else None
+                if isinstance(failed, dict):
+                    raise UpstreamTerminalError(
+                        f"Zed {failed.get('code', 'failed')}: "
+                        f"{failed.get('message', 'completion failed')}"
+                    )
+                continue
+            event = envelope.get('event', envelope)
+            if not isinstance(event, dict):
+                continue
+            text = _zed_event_text(upstream, event)
+            if isinstance(text, str) and text:
+                yield text
+            event_usage = _zed_event_usage(upstream, event)
+            if event_usage:
+                usage = event_usage
+        if not stream_ended:
+            raise UpstreamTerminalError('Zed completion stream ended without stream_ended status')
+        if usage:
+            yield {'usage': usage}
+
+    return _stream_or_collect(generate(), stream)
+
+
 CALLERS = {
     'openai': call_openai,
     'anthropic': call_anthropic,
@@ -1163,11 +1819,29 @@ CALLERS = {
     'deepseek': call_deepseek,
     'glm': call_glm,
     'openai-compatible': call_openai_compatible,
+    'openai-responses': call_openai,
+    'openai-chat-completion': call_openai_compatible,
+    'claude-code': call_anthropic,
+    'google-ai-studio': call_google_ai_studio,
+    'google-vertex-ai': call_google_vertex_ai,
+    'google-antigravity': call_google_code_assist,
+    'google-gemini-cli': call_google_code_assist,
+    'github-copilot': call_github_copilot,
+    'openai-codex': call_openai_codex,
+    'xai-grok-build': call_xai_grok_build,
+    'ollama': call_ollama,
+    'zed': call_zed,
 }
 
 
 def caller_for(channel):
     channel_type = channel.get('type') or 'openai'
+    if channel_type == 'openai-chat-completion':
+        semantics = provider_semantics(channel)
+        if semantics == 'deepseek':
+            return call_deepseek
+        if semantics == 'zai':
+            return call_glm
     caller = CALLERS.get(channel_type)
     if not caller:
         raise ValueError(f'Unsupported channel type: {channel_type}')
@@ -1183,30 +1857,101 @@ def _fetch_models(url, headers, shape):
         raise RuntimeError(f'非 JSON 响应: {r.text[:150]}')
     if shape == 'gemini':
         return [m['name'].split('/')[-1] for m in data.get('models', [])]
+    if shape == 'ollama':
+        return [
+            str(m.get('model') or m.get('name'))
+            for m in data.get('models', [])
+            if isinstance(m, dict) and (m.get('model') or m.get('name'))
+        ]
+    if shape == 'zed':
+        return [
+            str(m.get('id')) for m in data.get('models', [])
+            if isinstance(m, dict) and m.get('id')
+        ]
     return [m['id'] for m in data.get('data', [])]
+
+
+def _catalog_model_ids(ch):
+    if not (ch.get('provider') or ch.get('provider_id')):
+        return []
+    provider = provider_for_channel(ch, RESOURCE_ROOT)
+    return list((provider or {}).get('model_ids') or [])
+
+
+def _catalog_models_matching(pattern):
+    return [
+        str(model['id']) for model in load_catalog(RESOURCE_ROOT).get('models') or []
+        if isinstance(model, dict) and model.get('id')
+        and re.search(pattern, str(model['id']), re.I)
+    ]
+
 
 def list_models(ch):
     t = ch.get('type', 'openai')
-    base, key = ch['base_url'].rstrip('/'), ch['api_key']
+    resolved_type = provider_type(ch)
+    key = ch.get('api_key', '')
     bearer = {'Authorization': f'Bearer {key}'}
-    if t in ('openai', 'deepseek', 'glm', 'openai-compatible'):
-        tries = [('/models', bearer, 'openai')]
-    elif t == 'anthropic':  # 官方认 x-api-key,中转普遍只认 Bearer,依次试
-        tries = [('/v1/models', {'x-api-key': key, 'anthropic-version': '2023-06-01'}, 'openai'),
-                 ('/v1/models', bearer, 'openai')]
-    elif t == 'gemini':  # Gemini 原生路由，保留中转的 OpenAI 风格回退
-        tries = [('/v1beta/models', {'x-goog-api-key': key}, 'gemini'),
-                 ('/v1/models', bearer, 'openai')]
+    declared = _catalog_model_ids(ch)
+    preset = provider_for_channel(ch, RESOURCE_ROOT)
+    if declared and not bool((preset or {}).get('autoFetchOfficialModels')):
+        return declared
+    if resolved_type in ('openai-responses', 'openai-chat-completion'):
+        tries = [(_api_endpoint(ch, 'models', version='v1'), bearer, 'openai')]
+    elif resolved_type in ('anthropic', 'claude-code'):
+        url = _api_endpoint(ch, 'models', version='v1')
+        tries = [
+            (url, {'x-api-key': key, 'anthropic-version': '2023-06-01'}, 'openai'),
+            (url, bearer, 'openai'),
+        ]
+    elif resolved_type == 'google-ai-studio':
+        gemini_url = (
+            _channel_base_url(ch) + '/v1beta/models'
+            if t == 'gemini' else _api_endpoint(ch, 'models', version='v1beta')
+        )
+        tries = [
+            (gemini_url, {'x-goog-api-key': key}, 'gemini'),
+            (_api_endpoint(ch, 'models', version='v1'), bearer, 'openai'),
+        ]
+    elif resolved_type == 'github-copilot':
+        tries = [(_api_endpoint(ch, 'models'), {
+            **bearer, 'Accept': 'application/json',
+            'User-Agent': 'opencode/1.1.28 ai-sdk/provider-utils/3.0.20 runtime/bun/1.3.5',
+            'X-GitHub-Api-Version': '2026-06-01',
+        }, 'openai')]
+    elif resolved_type == 'ollama':
+        tries = [(_api_endpoint(ch, 'tags'), bearer if key else {}, 'ollama')]
+    elif resolved_type == 'zed':
+        tries = [(_zed_cloud_base(ch).rstrip('/') + '/models', {
+            **bearer, 'x-zed-version': '1.13.0',
+            'x-zed-client-supports-x-ai': 'true',
+        }, 'zed')]
+    elif resolved_type == 'openai-codex':
+        return [
+            'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5',
+            'gpt-5.4', 'gpt-5.2', 'gpt-5.4-mini',
+            'gpt-5.3-codex', 'gpt-5.3-codex-spark',
+        ]
+    elif resolved_type == 'google-antigravity':
+        return ['gemini-3.1-pro', 'gemini-3-flash', 'claude-sonnet-4-6', 'claude-opus-4-6']
+    elif resolved_type == 'google-gemini-cli':
+        return _catalog_models_matching(r'^gemini-')
+    elif resolved_type == 'xai-grok-build':
+        return _catalog_models_matching(r'grok')
+    elif resolved_type == 'google-vertex-ai':
+        return declared or _catalog_models_matching(r'^gemini-')
     else:
         return {'error': f'Unsupported channel type: {t}'}
     errs = []
-    for path, headers, shape in tries:
+    for url, headers, shape in tries:
         try:
-            out = _fetch_models(base + path, headers, shape)
-            LOG.info(f"list_models ch={ch['id']} via {path} n={len(out)}")
-            return out
+            out = _fetch_models(url, headers, shape)
+            combined = list(dict.fromkeys([*declared, *out]))
+            LOG.info('list_models ch=%s via=%s n=%d', ch.get('id', ''), urlsplit(url).path, len(combined))
+            return combined
         except Exception as e:
-            errs.append(f'{path}: {str(e)[:120]}')
+            errs.append(f'{urlsplit(url).path}: {str(e)[:120]}')
+    if declared:
+        return declared
     LOG.warning(f"list_models ch={ch['id']} err={' | '.join(errs)}")
     return {'error': ' | '.join(errs)[:300]}
 
@@ -1904,8 +2649,25 @@ def _validate_config(cfg):
                 return f'{key} 存在重复 id: {iid}'
             seen.add(str(iid))
     for channel in cfg['channels']:
-        if channel.get('type') and channel['type'] not in CALLERS:
-            return f"未知渠道类型: {channel['type']}"
+        try:
+            validate_channel(channel, RESOURCE_ROOT)
+        except CatalogError as exc:
+            return str(exc)
+    for session in cfg['sessions']:
+        params = session.get('params')
+        if params is not None and not isinstance(params, dict):
+            return f"会话 {session['id']} 的 params 必须是对象"
+        try:
+            validate_extra_headers(
+                (params or {}).get('extra_headers'),
+                f"session.{session['id']}.params.extra_headers",
+            )
+            validate_extra_body(
+                (params or {}).get('extra_body'),
+                f"session.{session['id']}.params.extra_body",
+            )
+        except CatalogError as exc:
+            return str(exc)
     return None
 
 @app.get('/api/config')
@@ -2093,6 +2855,33 @@ def api_about():
         'copyright': 'Copyright (C) 2026 Yatsuki Renka',
         'repository': 'https://github.com/YatsukiRenka/rp-arena',
     })
+
+
+@app.get('/api/catalog')
+def api_catalog():
+    try:
+        return jsonify(public_catalog(RESOURCE_ROOT))
+    except CatalogError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 500
+
+
+@app.get('/api/catalog/model')
+def api_catalog_model():
+    channel_id, model = request.args.get('channel'), request.args.get('model')
+    if not channel_id or not model:
+        return jsonify({'ok': False, 'error': '缺少 channel 或 model'}), 400
+    try:
+        channel = by_id(load_cfg()['channels'], channel_id)
+        resolved = resolve_request_options(channel, model, {}, RESOURCE_ROOT)
+    except KeyError:
+        return jsonify({'ok': False, 'error': f'渠道 {channel_id} 不存在'}), 404
+    except CatalogError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 400
+    return jsonify({
+        'ok': True, 'type': resolved['type'], 'semantics': resolved['semantics'],
+        'model': resolved['model'], 'defaults': resolved['params'],
+    })
+
 
 @app.get('/api/update/check')
 def api_update_check():
@@ -2343,8 +3132,10 @@ def api_test_model():
         return jsonify({'ok': False, 'error': f'渠道 {channel} 不存在'}), 404
     t0 = time.time()
     try:
-        it = caller_for(ch)(ch, model, {'max_tokens': 256},
-                                               'You are a test.', [{'role': 'user', 'content': 'ping,回复pong即可'}], False)
+        it = call_channel(
+            ch, model, {'max_tokens': 256}, 'You are a test.',
+            [{'role': 'user', 'content': 'ping,回复pong即可'}], False,
+        )
         text = strip_think(''.join(c for c in it if isinstance(c, str)))
         latency = round(time.time() - t0, 1)
         LOG.info(f"test_model ch={channel} model={model} ok={bool(text)} {latency}s reply={text[:60]!r}")
@@ -2475,6 +3266,15 @@ def api_send():
                             mimetype='text/event-stream')
         params = s.get('params', {})
         stream = params.get('stream', True)
+        try:
+            resolved_params = _request_params(ch, s['model'], params)
+            caller = caller_for(ch)
+        except (CatalogError, ValueError) as exc:
+            LOG.error('send sid=%s 渠道/模型配置无效: %s', sid, exc)
+            return Response(
+                ev({'t': 'e', 'error': f'渠道/模型配置无效: {str(exc)[:200]}'}),
+                mimetype='text/event-stream',
+            )
         profile = cur_profile(cfg)   # 固定到发起时的方案:流式期间切换方案不得改写别的方案历史
         release_profile_send = _begin_profile_send(profile)
 
@@ -2500,7 +3300,9 @@ def api_send():
             for attempt in range(3):
                 try:
                     acc, emitted = '', 0
-                    for chunk in caller_for(ch)(ch, s['model'], params, system, api_msgs, stream):
+                    for chunk in caller(
+                        ch, s['model'], resolved_params, system, api_msgs, stream,
+                    ):
                         if isinstance(chunk, dict):  # 调用器末尾透传的 usage 统计
                             usage = chunk.get('usage') or usage
                             continue

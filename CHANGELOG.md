@@ -2,6 +2,30 @@
 
 本项目更新记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/),版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.0-alpha.1] - 2026-07-28
+
+### 新增
+
+1. **统一渠道目录**:从 `smallmain/vscode-unify-chat-provider` 固定提交导入 71 个渠道预设、353 个模型定义与 13 类协议，并提供可重复生成和数量硬校验的目录导入器。
+2. **完整协议适配**:新增 OpenAI Chat Completions、Claude Code、Google Vertex AI、Google Antigravity、Google Gemini CLI、GitHub Copilot、OpenAI Codex、xAI Grok Build、Ollama 与 Zed 调用器，与既有 OpenAI Responses、Anthropic 和 Google AI Studio 共同进入统一流式契约。
+3. **模型特有字段**:按渠道预设和模型定义合并 temperature、top-p/top-k、输出上限、推理、摘要、服务等级、verbosity、工具与安全扩展字段。
+4. **目录界面与 API**:渠道设置页可选择全部内置预设并自动填入协议、地址、凭据类型和模型；新增 `/api/catalog` 与 `/api/catalog/model` 查询端点。
+5. **Z.AI 渠道**:界面和新配置统一使用 Z.AI 名称与 `https://api.z.ai/api/paas/v4` 默认地址。
+
+### 改进
+
+1. **旧配置兼容**:继续接受 `openai`、`gemini`、`deepseek`、`glm` 和 `openai-compatible` 类型；既有自定义地址和未绑定预设的请求字节保持原样。
+2. **发送快照一致性**:每轮发送只解析一次渠道、模型默认值和扩展字段，自动重试不会读到中途变化的配置。
+3. **账号型渠道边界**:账号型协议明确采用手动访问令牌模式，不把协议接入表述为自动 OAuth、设备登录或令牌刷新。
+
+### 安全
+
+1. **扩展字段守卫**:渠道、模型和卡片可追加经过深度、大小与类型校验的请求字段，但不能覆盖认证标头、消息、模型、工具及其他结构字段。
+
+### 许可证
+
+1. **上游归属**:新增第三方声明，保留 `vscode-unify-chat-provider` 的 MIT 许可与 SmallMain 版权信息。
+
 ## [2.1.0] - 2026-07-28
 
 ### 新增

@@ -1,10 +1,10 @@
 # RP Arena 开发文档
 
-面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.1.0。
+面向后续开发者(含 AI 助手)的代码地图与约定。当前版本 v2.2.0-alpha.1。
 
 ## 总体结构
 
-当前为 `rp_arena.py`（Flask Core）+ `desktop_launcher.py`（Windows 启动/生命周期 Adapter）+ `frontend/`（Vue 3 + TypeScript）+ Vite 构建链 + `updater.py`（Python 启动版独立更新与回滚进程）。开发时 Vite 提供 HMR 并把相对 `/api/*` 代理给 Flask；生产与 Release 提交固定名的 `static/dist/app.js`、`static/dist/app.css`，仍由 Flask 直接提供并附带 `APP_VERSION` 查询参数。**Node.js 只用于开发和 CI；Windows EXE 不需要 Python，Python 启动版仍保留内置更新和回滚**；改 Vue/TS/CSS 源码后需重新构建生产产物，改 `rp_arena.py` 必须重启进程。
+当前为 `rp_arena.py`（Flask Core）+ `provider_catalog.py` / `catalog/`（统一渠道与模型目录 Module）+ `desktop_launcher.py`（Windows 启动/生命周期 Adapter）+ `frontend/`（Vue 3 + TypeScript）+ Vite 构建链 + `updater.py`（Python 启动版独立更新与回滚进程）。开发时 Vite 提供 HMR 并把相对 `/api/*` 代理给 Flask；生产与 Release 提交固定名的 `static/dist/app.js`、`static/dist/app.css`，仍由 Flask 直接提供并附带 `APP_VERSION` 查询参数。**Node.js 只用于开发和 CI；Windows EXE 不需要 Python，Python 启动版仍保留内置更新和回滚**；改 Vue/TS/CSS 源码后需重新构建生产产物，改 Python Core 或目录 JSON 必须重启进程。
 
 运行期数据统一在 `data/`(全部 gitignore)。源码/Python 启动版默认以项目根为可写目录，Windows portable 版默认以 EXE 同级目录为可写目录，Windows 安装版默认以 `%LOCALAPPDATA%\RP Arena` 为可写目录；三种方式都可在「通用」选择新的专用目录并迁移。打包资源始终只读。存储位置指针优先保存在程序目录，不可写时才退回默认 AppData；它不含密钥或会话。import 模块本身无落盘副作用;`initialize_runtime()` 启动流程依次执行存储根检查、`migrate_data_layout()`(把旧版顶层的 config.json/configs/state/usage/logs 整体搬入,新旧同存时不合并)、运行期目录创建与文件日志初始化:
 
@@ -27,15 +27,16 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 | strip_think | 剥离个别模型泄漏的 `<think>/<thinking>` 块(含未闭合) |
 | 配置读写 | `load_cfg/save_cfg`(CFG_LOCK 串行写);**活动配置所有写路径统一经 `_save_cfg_locked` 单调递增乐观并发 `rev`**:`GET /api/config` 返回 `rev`,`POST /api/config` 校验客户端 rev,过期返回 409(方案 save/new/load/rename 同样使旧 rev 失效);`by_id`(找不到抛 KeyError);`normalize_log_level/apply_log_level` 校正并热切换日志等级 |
 | build_system | System 拼装:base_prompt 文件 → 世界书注入 → `[用户自定义提示词]`+persona → extra_system(旧字段,兼容)→ replacements 依序整体替换。世界书:`match_type=3 且 key=".+"` 常驻每轮注入;其余按前缀拆 `@wb@` 关键词并扫描最近 scan_depth 条消息——`_or_` 任一关键词命中即注入,`_and_` 需全部关键词命中,无前缀视为单关键词 |
-| 推理设置兼容 | `legacy_thinking_of` 仅在旧会话尚无渠道专属字段时迁移旧版统一思维预算；新卡片按渠道保存 OpenAI reasoning、Anthropic thinking/effort、Gemini thinking、DeepSeek/GLM thinking 与 reasoning effort，OpenAI 兼容渠道不发送厂商私有推理字段 |
-| 六渠道调用器 | **统一契约:返回文本增量迭代器,末尾可额外 yield `{'usage':{in,out,think,cache_creation,cache_read}}` 统计 dict**(消费方按 isinstance(dict) 分流)。OpenAI=`/responses`；Anthropic=`/v1/messages`；Gemini 默认=`/v1beta/interactions`（可选 `streamGenerateContent?alt=sse` 兼容模式）；DeepSeek/GLM=`/chat/completions` 并使用各自的思考字段；OpenAI 兼容=`/chat/completions`，流式请求 `stream_options.include_usage` 不受支持时自动降级重试 |
+| 推理设置兼容 | `legacy_thinking_of` 仅在旧会话尚无渠道专属字段时迁移旧版统一思维预算；新卡片按渠道保存 OpenAI reasoning、Anthropic thinking/effort、Gemini thinking、DeepSeek/Z.AI thinking 与 reasoning effort，OpenAI 兼容渠道不发送厂商私有推理字段 |
+| 渠道目录 Module | `provider_catalog.py` 是目录、别名、模型覆盖和安全扩展字段的唯一入口；`catalog/unify_chat_catalog.json` 由固定上游提交确定性生成，硬校验 MIT、71 个预设、353 个模型和 13 类协议。旧 `openai/gemini/deepseek/glm/openai-compatible` 类型只在兼容映射层保留；新配置用 `provider` 绑定预设。 |
+| 统一渠道调用器 | **统一契约:返回文本增量迭代器,末尾可额外 yield `{'usage':{in,out,think,cache_creation,cache_read}}` 统计 dict**。`CALLERS` 覆盖 13 个目录协议和 5 个旧类型别名；OpenAI Responses/Chat、Anthropic/Claude Code、Google AI Studio/Vertex/Antigravity/Gemini CLI、GitHub Copilot、OpenAI Codex、xAI Grok Build、Ollama、Zed 都通过独立适配器进入同一消费方。账号型协议当前只消费用户手动提供的 token，不实现 OAuth/设备登录/刷新。 |
 | anthropic 细节 | `cc_disguise`(默认开):claude-cli UA + x-app + claude-code beta + system 首块 Claude Code 身份句;key 为 `sk-ant-oat` 前缀 → Bearer + oauth beta;模型名含 `[1m]` 或渠道 `ctx1m[模型]` 为真 → 追加 `context-1m-2025-08-07` beta;开思维时 max_tokens 抬到预算之上且不传 temperature |
-| list_models | 逐候选路由尝试:先协议原生,失败退 OpenAI 风格 `/v1/models`(Bearer);校验状态码、非 JSON 透出原文、写日志 |
+| list_models | 目录预设优先返回内置模型列表；动态获取时按协议使用原生模型端点或回退 OpenAI 风格 `/v1/models`，校验状态码、非 JSON 透出原文并写日志 |
 | 配置方案 | `profile` 字段=当前方案名;`snapshot()` 落快照;`s_path` 按 `state/<方案>/` 取会话文件;`migrate_flat_state` 启动时迁移旧平铺文件;/api/profiles 支持 save/new/load/del/rename(rename 连 state 目录一起迁) |
-| 用量账本 | 每次成功回复向 `usage/events.jsonl` 追加不含正文的事件(时间/方案/会话/渠道/模型/提示词/usage/耗时/估算);六渠道调用器统一口径:`in` = 非缓存输入+缓存创建+缓存命中(openai/gemini 遇中转附带 anthropic 式 cache_creation 时并入总输入)。`/api/usage` 返回 summary(请求数、输入、输出、缓存创建/命中、命中率=`cache_read/cache_known_input`,即只按返回缓存字段的请求计)与 `events` 逐条请求日志(新→旧,默认上限 500,`events_truncated` 报截断数);`POST /api/usage/reset` 清空账本并写 `usage/.reset.json` 标记,reconcile 补写只接受晚于重置时刻的记录;首次启动把旧 state 元数据幂等迁移,旧记录日期以 state 文件 mtime 近似;撤回/清除前先补写异常中断记录;方案重命名原子改写账本归属 |
+| 用量账本 | 每次成功回复向 `usage/events.jsonl` 追加不含正文的事件(时间/方案/会话/渠道/模型/提示词/usage/耗时/估算);全部调用器统一口径:`in` = 非缓存输入+缓存创建+缓存命中(openai/gemini 遇中转附带 anthropic 式 cache_creation 时并入总输入)。`/api/usage` 返回 summary(请求数、输入、输出、缓存创建/命中、命中率=`cache_read/cache_known_input`,即只按返回缓存字段的请求计)与 `events` 逐条请求日志(新→旧,默认上限 500,`events_truncated` 报截断数);`POST /api/usage/reset` 清空账本并写 `usage/.reset.json` 标记,reconcile 补写只接受晚于重置时刻的记录;首次启动把旧 state 元数据幂等迁移,旧记录日期以 state 文件 mtime 近似;撤回/清除前先补写异常中断记录;方案重命名原子改写账本归属 |
 | 软件更新 | `/api/update/check` 仅在用户点击后读取 GitHub Release;默认读取最新正式版，用户在「关于」显式允许 Beta 后才读取正式/Beta 中版本最高的 Release，偏好保存在浏览器本地；版本比较遵循 SemVer，稳定版不会被带入 Beta。Python 启动版可由 `/api/update/apply` 下载源码 ZIP、核对大小/SHA256 后启动独立更新器；冻结 EXE 只显示 Release 链接，必须由新版 installer/portable 包升级，绝不能把源码 ZIP 应用到 EXE。 |
-| /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
-| 其他 API | /api/config GET/POST · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions(全部会话) · `/api/sessions/<id>`(单卡恢复,不存在返回 404) · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
+| /api/send | SSE 事件 `{'t':'d'|'retry'|'e'|'done'}`;进流前解析 session/channel/prompt,KeyError → 明确的「配置引用失效」错误事件;per-session threading.Lock;3 次重试(3/6/9s);每次发送先解析并冻结渠道预设、模型默认值和扩展字段，重试不重新读取变化中的目录/配置；外发前把消息净化为 `{role,content}`(剥离 meta);成功后先追加用量账本,再把 `meta:{ms,first_ms,usage,usage_event_id,usage_ts}` 存进 assistant 消息,并在 `done.message` 中原样返回已落盘的最终消息 |
+| 其他 API | /api/config GET/POST · `/api/catalog`(轻量预设目录) · `/api/catalog/model`(模型解析结果) · /api/usage(`profile=*|方案名`、`start/end=YYYY-MM-DD` 的账本聚合,不返回正文)· /api/about(版本/运行环境/隐私状态/AGPL 许可)· /api/models · /api/test_model(非流式 ping,256 tokens)· /api/preview(未保存档案的拼装预览)· /api/file GET/POST(realpath 限制在工具目录内)· /api/sessions(全部会话) · `/api/sessions/<id>`(单卡恢复,不存在返回 404) · /api/undo · /api/reset · /api/export(GET,同渠道/同模型分组生成 review.md + scores.csv,内存打包 zip 以附件下载,浏览器决定保存位置) |
 
 ## 前端（Vue 3 + TypeScript）
 
@@ -59,7 +60,7 @@ data/logs/rp_arena.log    # RotatingFileHandler 5MB×3
 ## Windows 桌面发行
 
 - `desktop_launcher.py` 是一个深 Module：其 Interface 是解析现有 CLI 参数、`initialize_runtime()`、启动 loopback Core、等待 `/api/about`、打开默认浏览器并提供“打开/退出”状态窗口；Vue 页面、SSE 与业务逻辑全部仍在 Core 内。再次双击会复用已有 RP Arena 实例，关闭状态窗口会停止本地服务。
-- `packaging/build_windows.py` 以 PyInstaller `onedir --windowed` 构建 `RP Arena.exe`，显式携带模板、静态生产产物、样例、配置模板与更新清单。不要改为 onefile：资源定位、portable 数据与安装器覆盖更新都依赖稳定的目录布局。
+- `packaging/build_windows.py` 以 PyInstaller `onedir --windowed` 构建 `RP Arena.exe`，显式携带模板、静态生产产物、样例、渠道目录、配置模板、更新清单与第三方声明。不要改为 onefile：资源定位、portable 数据与安装器覆盖更新都依赖稳定的目录布局。
 - `packaging/windows_package.py` 从干净 onedir 目录生成 `windows-portable.zip`，写入 `portable.flag` 以选择同级数据目录，并拒绝把 `data/`/`.updates/` 打进包。`packaging/windows/rp-arena.iss` 生成每用户 Inno Setup 安装器；它默认把程序文件安装到 `%LOCALAPPDATA%\Programs\RP Arena`、数据放在 `%LOCALAPPDATA%\RP Arena`，用户随后可从通用设置迁移到 D 盘或任意专用目录。
 - `packaging/smoke_windows.py` 用 `--headless --no-browser` 启动冻结 EXE，轮询 `/api/about` 后清理临时 portable 数据；日常 Windows CI 与标签发布都必须运行它。
 
@@ -85,6 +86,8 @@ frontend/src/lib/          # 无 UI 的安全 Markdown 等纯函数
 static/css/                # 现有视觉源码，Vite 统一打包
 static/dist/app.{js,css}   # 已提交的固定名生产产物
 templates/index.html       # Flask 生产入口，只挂载 Vue 和 dist
+provider_catalog.py        # 目录、别名、模型默认值与安全字段合并
+catalog/unify_chat_catalog.json # 固定上游提交生成的目录快照
 vite.config.ts             # HMR 代理与稳定生产输出
 tsconfig*.json             # 浏览器源码与 Vite 配置类型检查
 ```
@@ -123,7 +126,7 @@ tsconfig*.json             # 浏览器源码与 Vite 配置类型检查
 
 ## 发布流程(GitHub Actions 自动发布)
 
-1. 更新 `APP_VERSION`、`package.json`/`package-lock.json`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。正式版使用 `X.Y.Z`，预发布使用 `X.Y.Z-beta.N`。
+1. 更新 `APP_VERSION`、`package.json`/`package-lock.json`、`update_manifest.json` 的 `version` 和 `CHANGELOG.md`;版本段内**新增在前、修复在后,有序列表;每个列表项只记录一项面向用户的功能变更或修复,禁止一条合并多个变更**。正式版使用 `X.Y.Z`，测试版使用 `X.Y.Z-beta.N`，早期集成分支可使用 `X.Y.Z-alpha.N`。
 2. 本地自查:`npm ci` + `npm run build` + `git diff --exit-code -- static/dist` + `python -m unittest discover -s tests` + `python updater.py --validate-manifest --version X.Y.Z[-beta.N]`。Windows 维护环境还应执行 `python -m pip install -r requirements.txt -r requirements-build.txt`、`python packaging/build_windows.py` 与 `python packaging/smoke_windows.py --exe "build/windows/dist/RP Arena/RP Arena.exe"`。
 3. 中文 commit → `git tag -a vX.Y.Z[-beta.N]` → `git push origin <发布分支> vX.Y.Z[-beta.N]`。
 4. 推送标签后 `.github/workflows/release.yml` 自动执行:Ubuntu 校验 Node/Python、生产构建、测试、受管清单、`git archive` 和源码 ZIP；Windows 构建并烟测 PyInstaller EXE，再生成 `windows-portable.zip` 和 Inno Setup installer；最后汇总 `rp-arena-vX.Y.Z.zip`（Python 内置更新专用）、`python.zip`、`windows-portable.zip`、`windows-installer.exe` 与 `SHA256SUMS.txt` 创建 Release。`.gitattributes` 用 export-ignore 把 `.github`、`packaging/` 和构建依赖排出源码更新 ZIP，保证它继续与受管清单一致且天然无密钥；带连字符的版本自动标记为 GitHub prerelease。
@@ -148,4 +151,5 @@ MCP 对“让 AI 自己读取测试矩阵、检查配置并执行测试”有价
 - `/api/test_model` 不重试;拥挤中转(503)需手动多点几次。
 - 导出评审的「AI 行数」按 `**` 开头行统计,只适配对白格式。
 - 未模拟平台的 `pre_text`/`post_text` 用户消息包裹。
+- GitHub Copilot、OpenAI Codex、Claude Code、Google Antigravity/Gemini CLI、xAI Grok Build 与 Zed 等账号型协议仅支持手动令牌；自动 OAuth、设备登录、刷新和订阅授权不在当前 Alpha 范围内。
 - 端口固定单实例:**启动前确认 7860 无旧进程监听**(Windows 允许双绑定,旧进程会抢走请求,极难排查——已踩过)。
