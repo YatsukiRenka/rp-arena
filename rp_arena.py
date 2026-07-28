@@ -34,7 +34,7 @@ from storage_location import (
 )
 
 sys.dont_write_bytecode = True
-APP_VERSION = '2.1.0-beta.8'
+APP_VERSION = '2.1.0-beta.9'
 
 
 def _runtime_storage(*, frozen=None, executable=None, module_file=None,
