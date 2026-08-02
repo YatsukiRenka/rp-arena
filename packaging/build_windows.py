@@ -19,6 +19,7 @@ RUNTIME_RESOURCES = (
     ('config.example.json', '.'),
     ('update_manifest.json', '.'),
     ('README.md', '.'),
+    ('README.zh-CN.md', '.'),
     ('LICENSE', '.'),
 )
 

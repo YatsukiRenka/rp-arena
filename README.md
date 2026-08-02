@@ -1,121 +1,260 @@
 # RP Arena
 
-多模型角色扮演并行测试台 —— 在一个页面里让任意多个 LLM 同时跑同一场角色扮演,横向对比提示词方案,导出对话做人工评审。
+**English** | [简体中文](README.zh-CN.md)
 
-A local web arena for benchmarking roleplay prompts across multiple LLMs side by side.
+A local web arena for benchmarking roleplay prompts across multiple LLMs side
+by side. Run the same roleplay on any number of models at once in a single
+page, compare prompt variants head to head, and export the transcripts for
+human review.
 
-![](https://img.shields.io/badge/python-3.9+-blue) ![](https://img.shields.io/badge/deps-flask%20%2B%20requests-green) [![](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue)
+![Dependencies: flask + requests](https://img.shields.io/badge/deps-flask%20%2B%20requests-green)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/YatsukiRenka/rp-arena?include_prereleases)](https://github.com/YatsukiRenka/rp-arena/releases)
+[![Tests](https://github.com/YatsukiRenka/rp-arena/actions/workflows/test.yml/badge.svg)](https://github.com/YatsukiRenka/rp-arena/actions/workflows/test.yml)
 
-## 它解决什么问题
+<img width="3108" height="1832" alt="RP Arena running the same opening across several models side by side" src="https://github.com/user-attachments/assets/6e8f32a2-4b0f-4295-b80d-02b494bb6001" />
 
-调角色扮演提示词(角色卡/世界书/框架提示词)时,你需要知道:
+## Contents
 
-- 同一套提示词在 Claude / GPT / Gemini / GLM / Deepseek / 其他开源模型上表现差多少?
-- 改动一段提示词(比如删掉某条协议、换一种人设写法)前后效果差多少?
-- 多轮对话之后,模型会不会越说越多、人设会不会崩?
+- [Why RP Arena](#why-rp-arena)
+- [Features](#features)
+- [Quick start](#quick-start)
+  - [Windows (no Python required)](#windows-no-python-required)
+  - [Moving local data to another drive or folder](#moving-local-data-to-another-drive-or-folder)
+  - [Running from Python](#running-from-python)
+  - [Frontend development](#frontend-development)
+- [Updating](#updating)
+- [Uninstalling](#uninstalling)
+- [Configuration](#configuration)
+  - [Channels and reasoning settings](#channels-and-reasoning-settings)
+- [Project layout](#project-layout)
+- [Notes and limitations](#notes-and-limitations)
+- [License](#license)
 
-RP Arena 把这些做成并排卡片:一次群发开局,然后逐卡独立对话,最后一键导出全部对话(带评分槽)做人工评审。
+## Why RP Arena
 
-## 效果图
+When you are tuning roleplay prompts — character cards, world books, framework
+prompts — you need to know:
 
-<img width="3108" height="1832" alt="image" src="https://github.com/user-attachments/assets/6e8f32a2-4b0f-4295-b80d-02b494bb6001" />
+- How differently does the same prompt behave on Claude / GPT / Gemini / GLM /
+  DeepSeek / some open-weight model?
+- How much does a single edit change the result (dropping one protocol line,
+  rewriting a persona)?
+- After many turns, does the model get more verbose, or does the persona fall
+  apart?
 
-## 特性
+RP Arena turns those questions into side-by-side cards: broadcast one opening
+to every model, then continue each card independently, and finally export every
+conversation — with scoring slots — in one click for human review.
 
-- **六类渠道**:OpenAI 官方 Responses API、Anthropic Messages API、Gemini Interactions API(可回退 GenerateContent)、DeepSeek、GLM 以及 OpenAI 兼容 Chat Completions;端点/密钥逐渠道自定义,支持第三方中转。
-- **配置方案**:多套完整配置(渠道/提示词/卡片 = 一张游戏卡)命名保存,顶栏一键切换;各方案对话历史相互隔离,切换时自动保存;支持新建/另存/重命名/删除,以及导出为独立 JSON 文件与导入。
-- **流式输出**(默认开,可按卡片关闭),卡片按渠道显示官方原生的推理设置,不再把不同厂商的推理机制混成同一个“思维预算”。
-- **消息体验**:双边消息 Markdown 渲染,AI 流式回复期间即时排版;回复完成后复制按钮、token 与耗时统计立即可用。点击统计可查看输入/输出/思考、缓存创建/命中 token、缓存命中率、总耗时和首字延迟——token 优先取上游 usage,缺失时本地估算并标注。长对话初始只加载最近 80 条消息,向上滚动可逐段加载更早历史,不影响发送、撤回和导出。
-- **世界书触发模拟**:`.+` 常驻条目每轮注入,其余条目按关键词扫描最近 N 条消息命中才注入——复现常见角色卡平台的行为。
-- **提示词档案 + 替换规则**:框架文件 + 世界书 + 直填的自定义提示词(人设/额外规则)拼装成 System;替换规则逐条「查找 → 替换」编辑,依序作用于拼装结果,不改源文件即可做 A/B 消融、删协议、改措辞等变体;带拼装预览。
-- **游戏卡 JSON 导入/导出**:提示词档案可直接从风月平台格式的游戏卡 JSON 提取 `pre_prompt` 与世界书,也可按模板骨架导出(非消息体字段留空)。
-- **可视化配置与响应式布局**:渠道(含逐模型连通性测试)、提示词、卡片布局和 Debug / Info / Warning / Error 日志等级全部在页面「设置」里完成;顶栏、卡片、设置、统计和关于页会自动适配桌面与移动端宽度。
-- **用量统计、关于与安全更新**:用独立本地账本按全部或单个配置方案、任意日期区段汇总请求数、输入、输出、缓存创建、缓存命中和缓存命中率,并展示逐条请求日志(时间/卡片/渠道/模型/提示词/token/耗时);清空会话不会清除历史用量,「清空记录」按钮可手动重置全部账本。关于页显示版本、运行环境与本地隐私说明,并以 Markdown 展示 GitHub Release 更新说明,支持手动检查、校验和安装。
-- **合并评审导出**:全部会话写入一个 `review.md`,按同渠道/同模型自动组成提示词对照组;每组带独立 `REVIEW_BLOCK`、盲化候选、逐轮完整上下文、评分表与文末身份映射,另附 `scores.csv` 汇总表。
-- **Claude Code 伪装与 1M 上下文**(可选):anthropic 渠道可携带 Claude Code 客户端特征头,兼容仅放行 Claude Code 流量的中转;`sk-ant-oat` OAuth token 自动切换 Bearer 授权;模型列表中逐模型勾选 1M 上下文(附带 `context-1m-2025-08-07` beta 头,模型名含 `[1m]` 时恒开)。
-- 日间/夜间主题,会话状态落盘,本地日志(`logs/`),发送失败的错误与重试信息保留在卡片上便于排查。
+## Features
 
-## 快速开始
+- **Six provider families.** OpenAI Responses API, Anthropic Messages API,
+  Gemini Interactions API (falls back to GenerateContent), DeepSeek, GLM, and
+  generic OpenAI-compatible Chat Completions. Endpoint and key are configured
+  per channel, so third-party relays work.
+- **Named configuration profiles.** One profile is one complete setup
+  (channels + prompts + cards, like a game cartridge). Save any number of them
+  and switch from the top bar; conversation history is isolated per profile and
+  saved automatically on switch. Create, save-as, rename and delete are all
+  supported, as is exporting a profile to a standalone JSON file and importing
+  it back.
+- **Streaming output** (on by default, can be disabled per card). Each card
+  exposes its provider's native reasoning controls instead of flattening every
+  vendor's mechanism into one generic "thinking budget".
+- **Message experience.** Markdown rendering on both sides, formatted live
+  while the model streams. The copy button, token counts and timings are
+  available the moment a reply completes. Click the stats to see input /
+  output / thinking tokens, cache-write and cache-read tokens, cache hit rate,
+  total time and time-to-first-token — token counts come from the upstream
+  `usage` field when present, and are estimated locally and labelled as such
+  when it is missing. Long conversations load only the most recent 80 messages
+  and page older history in as you scroll up, without affecting sending, undo
+  or export.
+- **World-book trigger simulation.** `.+` constant entries are injected every
+  turn; every other entry is keyword-scanned against the last N messages and
+  injected only on a hit — reproducing the behaviour of common character-card
+  platforms.
+- **Prompt profiles and replacement rules.** The system prompt is assembled
+  from a framework file, a world book, and an inline custom prompt (persona /
+  extra rules). Replacement rules are edited as ordered find → replace pairs
+  and applied to the assembled result, so you can run A/B ablations, remove a
+  protocol or reword instructions without editing the source files. An
+  assembly preview is included.
+- **Game-card JSON import/export.** A prompt profile can extract `pre_prompt`
+  and the world book directly from a game-card JSON in the 风月 (Fengyue)
+  platform format, or be exported against the same template skeleton
+  (non-message fields left empty).
+- **Visual configuration and responsive layout.** Channels (including
+  per-model connectivity tests), prompts, card layout and the Debug / Info /
+  Warning / Error log level are all set from the in-page Settings dialog. The
+  top bar, cards, settings, statistics and About page adapt to both desktop and
+  mobile widths.
+- **Usage accounting, About page and safe updates.** A separate local ledger
+  aggregates request count, input, output, cache-write, cache-read and cache
+  hit rate for all profiles or a single one over any date range, and lists
+  per-request logs (time / card / channel / model / prompt / tokens /
+  latency). Clearing a conversation does not clear historical usage; a "clear
+  records" button resets the whole ledger when you want that. The About page
+  shows the version, runtime environment and a local-privacy note, renders
+  GitHub Release notes as Markdown, and supports manual check, checksum
+  verification and install.
+- **Merged review export.** Every session is written into a single
+  `review.md`, automatically grouped into prompt comparison sets by identical
+  channel/model. Each group carries its own `REVIEW_BLOCK`, blinded
+  candidates, complete per-turn context and a scoring table, with the identity
+  map at the end of the file; a `scores.csv` summary table ships alongside it.
+- **Claude Code disguise and 1M context** (optional). The anthropic channel
+  can send Claude Code client fingerprint headers, which is compatible with
+  relays that only admit Claude Code traffic; an `sk-ant-oat` OAuth token
+  switches to Bearer authorization automatically; 1M context is enabled per
+  model from the model list (it adds the `context-1m-2025-08-07` beta header,
+  and is always on when the model name contains `[1m]`).
+- **Light/dark themes**, session state persisted to disk, local logs
+  (`logs/`), and failed-send errors plus retry information kept on the card for
+  troubleshooting.
 
-### Windows 用户（推荐，无需安装 Python）
+## Quick start
 
-在 GitHub Release 中按下表选择一个文件下载：
+### Windows (no Python required)
 
-| 文件 | 适用场景 | 使用方式 |
+Pick one file from the GitHub Release:
+
+| File | Best for | How to use |
 |---|---|---|
-| `rp-arena-vX.Y.Z-windows-installer.exe` | 大多数 Windows 用户 | 双击安装；桌面与开始菜单会创建快捷方式。 |
-| `rp-arena-vX.Y.Z-windows-portable.zip` | 不想安装、希望放在 U 盘或独立文件夹 | 解压后双击 `RP Arena.exe`。配置与记录会保存在该文件夹。 |
-| `rp-arena-vX.Y.Z-python.zip` | 已经有 Python 3.9+ 的用户 | 解压后双击「安装依赖并启动.bat」。 |
+| `rp-arena-vX.Y.Z-windows-installer.exe` | Most Windows users | Double-click to install; desktop and Start-menu shortcuts are created. |
+| `rp-arena-vX.Y.Z-windows-portable.zip` | No installation — a USB stick or a self-contained folder | Unzip and double-click `RP Arena.exe`. Configuration and records stay in that folder. |
+| `rp-arena-vX.Y.Z-python.zip` | You already have Python 3.9+ | Unzip and double-click `安装依赖并启动.bat` ("install dependencies and start"). |
 
-Windows EXE 会自动打开浏览器中的 RP Arena 页面，同时保留一个小的「正在运行」窗口；关闭该窗口即可停止本机服务。安装版首次运行默认把配置、密钥、会话和日志放在 `%LOCALAPPDATA%\RP Arena\data\`；可随时从「设置 → 通用」迁移到 D 盘或任意专用目录，卸载程序不会删除这些数据。
+The Windows EXE opens the RP Arena page in your browser and keeps a small
+"running" window open; close that window to stop the local service. On first
+run the installed build keeps configuration, keys, sessions and logs in
+`%LOCALAPPDATA%\RP Arena\data\`. You can move that at any time from
+**Settings → General**, and uninstalling never deletes this data.
 
-### 将本地数据移到 D 盘或其他位置
+### Moving local data to another drive or folder
 
-首次启动后，打开「设置 → 通用 → 本地数据目录」，选择或输入一个新的专用文件夹（例如 D:\RP Arena Data），再点「迁移并重启」。程序会复制配置、API 密钥、会话、用量、日志、自定义素材和更新缓存；随后关闭「RP Arena 正在运行」窗口并重新打开程序。新目录成功启动后，旧副本才会自动清理。
+After the first start, open **Settings → General → Local data directory**,
+pick or type a new dedicated folder (for example `D:\RP Arena Data`), then
+click **Migrate and restart**. Configuration, API keys, sessions, usage, logs,
+custom assets and the update cache are copied over; afterwards close the
+"RP Arena is running" window and start the program again. The old copy is
+cleaned up only after the new location starts successfully.
 
-请选择空的专用文件夹，不要直接选择磁盘根目录，也不要选择当前数据目录的父/子目录。portable 版如果改到外部目录，数据将不再随解压文件夹移动；用自定义配置文件启动的高级用法不支持从设置页迁移。
+Choose an empty dedicated folder. Do not pick a drive root, and do not pick a
+parent or child of the current data directory. If a portable build is pointed
+at an external directory, its data no longer travels with the unzipped folder.
+The advanced workflow of starting with a custom config file does not support
+migration from the settings page.
 
-### Python 启动版
+### Running from Python
 
 ```bash
 pip install flask requests
-python rp_arena.py        # 首次运行自动从 config.example.json 生成 data/config.json
+python rp_arena.py        # first run generates data/config.json from config.example.json
 ```
 
-打开 http://127.0.0.1:7860 →「设置 → 渠道」填入你的 base_url 和 api_key,对每个模型点「测试」确认连通,然后回主页:
+Open <http://127.0.0.1:7860>, go to **Settings → Channels**, fill in your
+`base_url` and `api_key`, hit **Test** on each model to confirm connectivity,
+then go back to the main page:
 
-1. 顶部「群发」输入开场描述,发到所有卡片;
-2. 每张卡片独立回复、撤销(↩)、重roll(清空⟲后重发);
-3. 「导出全部」直接下载一个 zip(内含 `review.md` 合并评审文件与 `scores.csv`),保存位置由浏览器决定;人工可在一个文件中浏览,AI 评审时建议每次只读取一个 `REVIEW_BLOCK`。
+1. Type an opening scene into **Broadcast** at the top to send it to every
+   card;
+2. Reply, undo (↩) or reroll (clear with ⟲ and send again) on each card
+   independently;
+3. **Export all** downloads a single zip (containing the merged `review.md`
+   and `scores.csv`); the save location is up to your browser. A human can
+   read the whole thing in one file, while an AI reviewer should be given one
+   `REVIEW_BLOCK` at a time.
 
-`samples/` 内置了一套最小示例(框架提示词 / 世界书 / 用户角色 / 消融变体),开箱即可体验完整流程;替换成你自己的文件即可正式使用。Python 启动 ZIP 中也提供「启动 RP Arena.bat」与「安装依赖并启动.bat」，无需手动输入命令。
+`samples/` ships a minimal example set (framework prompt, world book, user
+persona, ablation variant) so the full flow works out of the box; swap in your
+own files for real use. The Python ZIP also includes `启动 RP Arena.bat`
+("start RP Arena") and `安装依赖并启动.bat` ("install dependencies and start")
+so no commands need to be typed.
 
-### 前端开发
+### Frontend development
 
-从 v2.0.0 起，前端使用 Vue 3、TypeScript 与 Vite。Windows EXE 与普通 Python 使用均**不需要 Node.js**：Release 已包含 Vue 生产构建。只有修改前端源码时才需要 Node.js 20.19+ 或 22.12+：
+Since v2.0.0 the frontend is Vue 3 + TypeScript + Vite. **Node.js is not
+required** for the Windows EXE or for ordinary Python use: the Vue production
+build is committed and shipped in the Release. Node.js 20.19+ or 22.12+ is
+only needed when modifying frontend source:
 
 ```bash
-# 终端 1：Flask API
+# Terminal 1: Flask API
 python rp_arena.py
 
-# 终端 2：Vue HMR 开发页（首次可用 npm install，之后用 npm ci）
+# Terminal 2: Vue HMR dev server (npm install the first time, npm ci afterwards)
 npm ci
-npm run dev             # http://127.0.0.1:5173，/api 自动代理到 7860
+npm run dev             # http://127.0.0.1:5173, /api is proxied to 7860
 
-npm run typecheck       # TypeScript / Vue SFC 类型检查
-npm run build           # 生成 static/dist/app.js 与 app.css
+npm run typecheck       # TypeScript / Vue SFC type check
+npm run build           # emits static/dist/app.js and app.css
 ```
 
-若后端不在默认地址，可在启动 Vite 前设置 `VITE_BACKEND_TARGET`。生产构建使用固定文件名并提交进仓库，因此 Flask、Release ZIP、内置更新器和回滚流程都不需要在用户机器上调用 npm。
+If the backend is not on the default address, set `VITE_BACKEND_TARGET` before
+starting Vite. The production build uses fixed file names and is committed to
+the repository, so Flask, the Release ZIP, the built-in updater and the
+rollback path never need npm on a user's machine.
 
-## 更新
+## Updating
 
-Windows EXE 安装版和 portable 版当前通过下载新版 Release 升级：安装版运行新版 `windows-installer.exe` 覆盖安装即可；portable 版解压到新目录后保留原先在「通用」里选定的数据目录（默认时为旧目录的 `data/` 与 `assets/`）。Python 启动版继续支持下面的页面内置更新。
+Windows installer and portable builds are currently upgraded by downloading a
+new Release: run the new `windows-installer.exe` over the existing install, or
+unzip the new portable build into a new directory while keeping the data
+directory selected in **General** (by default the old directory's `data/` and
+`assets/`). Python builds also support the in-page updater below.
 
-### Python 启动版关于页一键更新
+### One-click update from the About page (Python builds)
 
-从包含内置更新器的版本开始,打开「设置 → 关于」:
+From the first version that includes the built-in updater, open
+**Settings → About**:
 
-1. 默认点「检查更新」查看最新正式版、更新说明和安装包大小；若希望试用预发布版，先勾选旁边的「允许 Beta 更新」。此偏好只保存在当前浏览器，切换后需要重新检查版本。
-2. 有新版本时点「下载并更新」;当前设置会先保存,安装包通过 GitHub 提供的 SHA256 摘要校验后才会执行。
-3. 服务自动退出,独立更新器备份受管程序文件、安装新版本并重新启动。
-4. `/api/about` 健康检查通过后页面自动刷新;安装或启动失败时,更新器自动恢复旧程序文件并重新启动旧版本。
+1. Click **Check for updates** to see the latest stable release, its notes and
+   the package size. To try pre-releases, tick **Allow beta updates** next to
+   it first. That preference lives in the current browser only, and the version
+   check must be repeated after toggling it.
+2. When a new version is available, click **Download and update**. Current
+   settings are saved first, and the package is only executed after it passes
+   the SHA256 digest published by GitHub.
+3. The service exits, and a standalone updater backs up the managed program
+   files, installs the new version and restarts.
+4. The page refreshes automatically once the `/api/about` health check passes.
+   If installation or startup fails, the updater restores the previous program
+   files and restarts the old version.
 
-更新器只替换 `update_manifest.json` 声明的程序文件,不会覆盖或上传 `data/`(配置、密钥、会话、用量)、`.venv/`、自定义 `assets/` 以及旧版顶层数据目录。最近两份程序备份保存在 `.updates/backups/`,排错日志在 `.updates/updater.log`。Windows 更新时会打开一个新的服务窗口,之后仍可在该窗口按 `Ctrl+C` 停止服务。
+The updater only replaces the program files declared in
+`update_manifest.json`. It never overwrites or uploads `data/` (configuration,
+keys, sessions, usage), `.venv/`, custom `assets/`, or legacy top-level data
+directories. The two most recent program backups are kept in
+`.updates/backups/`, and troubleshooting logs in `.updates/updater.log`. On
+Windows an update opens a new service window; `Ctrl+C` in that window still
+stops the service.
 
-检查更新只在你点击按钮后访问 GitHub,不会发送配置、密钥、会话或用量统计。Windows EXE 版可以检查版本并跳转到 Release，但不会把源码 ZIP 应用到 EXE；请选择对应的新安装器或 portable 包。
+Checking for updates contacts GitHub only after you click the button, and
+never sends configuration, keys, sessions or usage statistics. The Windows EXE
+build can check the version and jump to the Release page, but will not apply a
+source ZIP to an EXE — download the matching installer or portable package
+instead.
 
-### 手动更新
+### Manual update
 
-手动更新前先在运行 RP Arena 的终端按 `Ctrl+C` 停止服务。建议备份以下本地数据:
+Stop the service with `Ctrl+C` in the terminal running RP Arena before
+updating manually. Back up the following local data first:
 
-- `data/`:当前配置与 API 密钥(`data/config.json`)、命名方案(`data/configs/`)、对话历史(`data/state/`)、用量账本(`data/usage/`)全在这一个目录里;`data/logs/` 通常不必保留。
-- 自己添加并被提示词档案引用的文件,例如 `assets/` 下的提示词和世界书。
-- 旧版本升级而来的安装可能还有顶层 `exports/` 等历史目录,按需保留。
+- `data/`: the active configuration and API keys (`data/config.json`), named
+  profiles (`data/configs/`), conversation history (`data/state/`) and the
+  usage ledger (`data/usage/`) all live in this one directory. `data/logs/`
+  usually need not be kept.
+- Any files you added yourself that a prompt profile references, for example
+  prompts and world books under `assets/`.
+- Installations upgraded from older versions may still have legacy top-level
+  directories such as `exports/`; keep them if you need them.
 
-### 使用 Git 克隆的安装
+#### Installations cloned with Git
 
-在项目目录执行:
+Run, in the project directory:
 
 ```bash
 git pull --ff-only
@@ -123,97 +262,160 @@ python -m pip install -r requirements.txt
 python rp_arena.py
 ```
 
-运行前可用 `git status` 检查自己是否修改过代码或示例文件;有本地改动时先自行备份或提交,再更新。若浏览器仍显示旧界面,使用 `Ctrl+F5` 强制刷新。
+Use `git status` beforehand to check whether you modified code or sample
+files; commit or back up local changes before updating. If the browser still
+shows the old interface, force-refresh with `Ctrl+F5`.
 
-### 使用 Python 启动 ZIP 的安装/更新
+#### Installations from the Python ZIP
 
-1. 下载 `rp-arena-vX.Y.Z-python.zip` 并解压到一个新目录，不要直接用整个压缩包覆盖旧目录。
-2. 从旧目录复制 `data/` 整个目录(旧版布局则复制 `config.json`、`configs/`、`state/`、`usage/`,新版本启动时会自动迁入 `data/`),以及自己添加的提示词/世界书文件到新目录。
-3. 不要用旧版的 `rp_arena.py`、`templates/`、`static/` 或 `config.example.json` 覆盖新版本。
-4. 双击「安装依赖并启动.bat」，或在新目录执行 `python -m pip install -r requirements.txt` 后运行 `python rp_arena.py`。
-5. 确认配置、历史和界面正常后,再删除旧目录。
+1. Download `rp-arena-vX.Y.Z-python.zip` and unzip it into a **new**
+   directory. Do not extract the archive over the old directory.
+2. Copy the whole `data/` directory from the old location (for the legacy
+   layout, copy `config.json`, `configs/`, `state/` and `usage/`; the new
+   version migrates them into `data/` on startup), along with any prompt/world
+   book files you added.
+3. Do not overwrite the new `rp_arena.py`, `templates/`, `static/` or
+   `config.example.json` with the old ones.
+4. Double-click `安装依赖并启动.bat`, or run
+   `python -m pip install -r requirements.txt` followed by
+   `python rp_arena.py` in the new directory.
+5. Delete the old directory only after confirming that configuration, history
+   and the interface all look right.
 
-现有配置与历史会由新版本直接读取;程序不会在更新时主动删除这些本地数据。
+Existing configuration and history are read directly by the new version; the
+program never deletes this local data during an update.
 
-## 卸载
+## Uninstalling
 
-1. Windows 安装版：先关闭「RP Arena 正在运行」窗口，再在 Windows「已安装的应用」中卸载 RP Arena。若也要清除密钥、会话和日志，先在「设置 → 通用」确认当前本地数据目录；未迁移过时它是 `%LOCALAPPDATA%\RP Arena\`。
-2. Windows portable 版：先关闭运行窗口；如需保留数据，备份「设置 → 通用」显示的本地数据目录（默认是解压目录的 `data/` 与 `assets/`），随后删除整个解压目录。
-3. Python 启动版：在运行终端按 `Ctrl+C` 停止服务；如需保留数据，先备份 `data/` 与自定义提示词/世界书文件，随后删除项目目录即可。
-4. Python 版如果依赖安装在 RP Arena 专用虚拟环境中，直接删除 `.venv/` 即可；如果曾全局安装且确定没有其他 Python 项目使用它们，可执行 `python -m pip uninstall flask requests`。
-5. 若要清除最后一项浏览器偏好，删除 `http://127.0.0.1:7860` 的站点数据；其中只保存日间/夜间主题。
+1. **Windows installer build:** close the "RP Arena is running" window, then
+   uninstall RP Arena from Windows **Installed apps**. To also remove keys,
+   sessions and logs, check the current local data directory in
+   **Settings → General** first; if it was never migrated, it is
+   `%LOCALAPPDATA%\RP Arena\`.
+2. **Windows portable build:** close the running window. To keep your data,
+   back up the local data directory shown in **Settings → General** (by
+   default `data/` and `assets/` inside the unzipped folder), then delete the
+   whole unzipped directory.
+3. **Python build:** stop the service with `Ctrl+C` in its terminal. To keep
+   your data, back up `data/` and your custom prompt/world-book files, then
+   delete the project directory.
+4. If the Python build's dependencies live in a dedicated virtualenv, deleting
+   `.venv/` is enough. If they were installed globally and no other Python
+   project uses them, run `python -m pip uninstall flask requests`.
+5. To clear the last browser-side preference, delete the site data for
+   <http://127.0.0.1:7860>; only the light/dark theme is stored there.
 
-## 配置说明
+## Configuration
 
-`data/config.json` 为当前活动方案,主要字段均可在页面里编辑;命名方案的快照存于 `data/configs/<方案名>.json`:
+`data/config.json` is the active profile and nearly every field can be edited
+in the UI; snapshots of named profiles live in
+`data/configs/<profile>.json`:
 
-| 块 | 字段 |
+| Block | Fields |
 |---|---|
-| 顶层 | `port` `profile` `log_level`(`DEBUG`/`INFO`/`WARNING`/`ERROR`) |
-| `channels` | `id` `type`(`openai`/`anthropic`/`gemini`/`deepseek`/`glm`/`openai-compatible`) `base_url` `api_key` `models[]` `cc_disguise` `ctx1m{模型名:true}`(后两项仅 anthropic) |
-| `prompts` | `id` `base_prompt_file` `worldbook_file` `persona`(直填自定义提示词) `scan_depth` `replacements[["查找","替换"],...]` |
-| `sessions` | `id` `channel` `model` `prompt` `params{temperature,max_tokens,stream,…渠道专属推理字段}` |
+| Top level | `port` `profile` `log_level` (`DEBUG`/`INFO`/`WARNING`/`ERROR`) |
+| `channels` | `id` `type` (`openai`/`anthropic`/`gemini`/`deepseek`/`glm`/`openai-compatible`) `base_url` `api_key` `models[]` `cc_disguise` `ctx1m{model:true}` (last two are anthropic-only) |
+| `prompts` | `id` `base_prompt_file` `worldbook_file` `persona` (inline custom prompt) `scan_depth` `replacements[["find","replace"],...]` |
+| `sessions` | `id` `channel` `model` `prompt` `params{temperature,max_tokens,stream,… provider-specific reasoning fields}` |
 
-顶层 `profile` 字段记录当前方案名,对话历史存于 `data/state/<方案名>/`。
+The top-level `profile` field records the active profile name; conversation
+history is stored under `data/state/<profile>/`.
 
-### 渠道与推理设置
+### Channels and reasoning settings
 
-| 类型 | 新建时预填的官方 `base_url` | 卡片专属设置 |
+| Type | Official `base_url` prefilled on creation | Per-card settings |
 |---|---|---|
-| OpenAI | `https://api.openai.com/v1` | Responses API 的 `reasoning.effort` 与 `reasoning.mode` |
-| Anthropic | `https://api.anthropic.com` | adaptive/disabled/manual thinking、展示方式、`output_config.effort`、旧模型手动 token 预算 |
-| Gemini | `https://generativelanguage.googleapis.com` | Interactions/GenerateContent、`thinking_level`、`thinking_summaries` 或旧接口的 `thinkingBudget` |
-| Deepseek | `https://api.deepseek.com` | `thinking.type`、`reasoning_effort`(`high`/`max`)；启用思考时自动省略 `temperature` |
-| GLM | `https://open.bigmodel.cn/api/paas/v4` | `thinking.type` 与 `reasoning_effort`（后者仅 GLM-5.2 及以上） |
-| OpenAI兼容 | 手动填写 | 仅通用 Chat Completions 参数，不自动发送厂商私有推理字段 |
+| OpenAI | `https://api.openai.com/v1` | `reasoning.effort` and `reasoning.mode` on the Responses API |
+| Anthropic | `https://api.anthropic.com` | adaptive/disabled/manual thinking, display mode, `output_config.effort`, manual token budget for older models |
+| Gemini | `https://generativelanguage.googleapis.com` | Interactions/GenerateContent, `thinking_level`, `thinking_summaries`, or `thinkingBudget` on the legacy endpoint |
+| Deepseek | `https://api.deepseek.com` | `thinking.type`, `reasoning_effort` (`high`/`max`); `temperature` is omitted automatically when thinking is on |
+| GLM | `https://open.bigmodel.cn/api/paas/v4` | `thinking.type` and `reasoning_effort` (the latter on GLM-5.2 and newer only) |
+| OpenAI-compatible | fill in manually | Generic Chat Completions parameters only; no vendor-private reasoning fields are sent |
 
-切换渠道类型时，地址为空或仍是原类型的官方地址，才会替换为目标类型的官方地址；任何其他已填地址都会原样保留。旧卡片里的 `thinking_mode` / `thinking_budget` 仍可读取；在卡片参数中保存后会迁移为当前渠道的专属字段。
+When you switch channel type, the address is replaced with the target type's
+official address only if it is empty or still the previous type's official
+address; any other address you typed is kept as is. Legacy `thinking_mode` /
+`thinking_budget` values on old cards are still read, and are migrated to the
+current channel's own fields once the card parameters are saved.
 
-世界书 JSON 格式见 `samples/sample_worldbook.json` 内注释,兼容常见「世界书模板」导入格式。
+The world-book JSON format is documented in the comments inside
+`samples/sample_worldbook.json`, and is compatible with common "world book
+template" import formats.
 
-## 目录
+## Project layout
 
 ```
-rp_arena.py            # 服务端(单文件 Flask)
-desktop_launcher.py     # Windows EXE 启动/单实例/退出状态窗口
-frontend/              # Vue 3 + TypeScript 源码与 Vite 开发入口
-  └─ src/api/          #   Flask JSON/SSE 适配层
-  └─ src/stores/       #   会话、配置、方案与流式状态
-  └─ src/components/   #   主界面及按领域拆分的设置组件
-templates/index.html   # Flask 生产挂载入口
-static/css/            # 主题、主界面和设置样式源码
-static/dist/           # 已提交的 Vite 生产构建(app.js/app.css)
-package.json           # HMR、类型检查和生产构建命令
-vite.config.ts         # /api 开发代理与固定名产物配置
-updater.py             # 独立安装、健康检查与回滚进程
-update_manifest.json   # Release ZIP 的受管程序文件清单
-packaging/             # PyInstaller、portable ZIP 与 Inno Setup 构建脚本
-requirements-build.txt # 仅 CI/维护者使用的 EXE 构建依赖
-config.example.json    # 配置模板
-samples/               # 最小示例提示词
-tests/                 # 单元测试
-data/                  # 全部运行期数据(gitignore,含密钥)
-  ├─ config.json       #   当前活动方案
-  ├─ configs/          #   命名配置方案快照
-  ├─ state/            #   会话历史,按方案分目录
-  ├─ usage/            #   追加式用量账本,独立于会话历史
-  └─ logs/             #   运行日志
-.updates/              # 更新下载、程序备份与更新日志(gitignore)
+rp_arena.py            # server (single-file Flask)
+desktop_launcher.py    # Windows EXE launch / single instance / exit status window
+frontend/              # Vue 3 + TypeScript source and the Vite dev entry
+  └─ src/api/          #   Flask JSON/SSE adapter layer
+  └─ src/stores/       #   sessions, configuration, profiles and streaming state
+  └─ src/components/   #   main UI plus settings components split by domain
+templates/index.html   # Flask production mount point
+static/css/            # theme, main UI and settings style sources
+static/dist/           # committed Vite production build (app.js / app.css)
+package.json           # HMR, type-check and production build commands
+vite.config.ts         # /api dev proxy and fixed-name output configuration
+updater.py             # standalone install, health check and rollback process
+update_manifest.json   # managed program files shipped in the Release ZIP
+packaging/             # PyInstaller, portable ZIP and Inno Setup build scripts
+requirements-build.txt # EXE build dependencies, for CI/maintainers only
+config.example.json    # configuration template
+samples/               # minimal example prompts
+tests/                 # unit tests
+data/                  # all runtime data (gitignored, contains keys)
+  ├─ config.json       #   active profile
+  ├─ configs/          #   named profile snapshots
+  ├─ state/            #   conversation history, one directory per profile
+  ├─ usage/            #   append-only usage ledger, separate from history
+  └─ logs/             #   runtime logs
+.updates/              # update downloads, program backups and update log (gitignored)
 ```
 
-源码/Python 启动版默认把数据放在项目目录；Windows portable 版默认放在解压后的 `RP Arena/data/`；Windows 安装版首次默认放在 `%LOCALAPPDATA%\RP Arena\data/`。三种方式都可从「设置 → 通用」迁移到自选专用目录，且都不会把运行数据打进 Release 包。
+Source checkouts and Python builds keep data in the project directory; the
+Windows portable build defaults to `RP Arena/data/` inside the unzipped
+folder; the Windows installer build defaults to
+`%LOCALAPPDATA%\RP Arena\data/` on first run. All three can be migrated to a
+dedicated directory from **Settings → General**, and none of them ever package
+runtime data into a Release.
 
-## 注意
+## Notes and limitations
 
-- 仅监听 `127.0.0.1`,面向本机使用;`data/` 下的活动配置与方案快照均含密钥,已在 `.gitignore` 中排除,请勿提交;「导出所选」得到的方案文件同样含密钥,请勿外传。若用 `--host` 绑定非回环地址,同网段任何客户端都能读取配置(含密钥)并使用你的渠道——启动时会打印警告,仅在完全可信的网络中这样做。
-- 首次升级到独立用量账本时,程序会把现有会话中的统计元数据迁入 `usage/`。旧消息没有单独保存发送日期,因此其日期区段按对应会话文件的最后修改日近似归档。
-- 缓存统计取自上游 usage,不会根据提示词长度猜测。各渠道统一口径:输入 = 非缓存输入 + 缓存创建 + 缓存命中;OpenAI 兼容接口通常只返回缓存命中,Anthropic 可返回缓存创建与命中,Gemini 通常只返回缓存命中。命中率只按返回了缓存字段的请求计算;完全不返回缓存字段的中转计入"缓存未知"。升级前已经保存的旧 usage 不含缓存字段,无法追溯恢复。
-- 各家第三方中转对参数支持不一(如 `reasoning_effort`),报错信息会原样透传到卡片和日志里。
+- The server listens on `127.0.0.1` only and is meant for local use. The
+  active configuration and profile snapshots under `data/` contain API keys;
+  they are excluded in `.gitignore` — do not commit them. Profile files
+  produced by **Export selected** contain keys too, so do not share them. If
+  you bind a non-loopback address with `--host`, any client on the same
+  network can read the configuration (keys included) and use your channels — a
+  warning is printed at startup, and you should only do this on a fully
+  trusted network.
+- On the first upgrade to the standalone usage ledger, statistics metadata
+  from existing sessions is migrated into `usage/`. Old messages did not store
+  a send date individually, so their date range is approximated from the last
+  modification time of the corresponding session file.
+- Cache statistics come from upstream `usage` and are never guessed from
+  prompt length. All channels use the same definition: input = uncached input
+  + cache writes + cache reads. OpenAI-compatible endpoints usually report
+  cache reads only, Anthropic can report both writes and reads, and Gemini
+  usually reports reads only. Hit rate is computed only over requests that
+  actually returned cache fields; relays that never return them are counted as
+  "cache unknown". Usage saved before the upgrade has no cache fields and
+  cannot be reconstructed retroactively.
+- Third-party relays support parameters (such as `reasoning_effort`)
+  inconsistently; error messages are passed through verbatim to the card and
+  the logs.
 
-## 许可证
+## License
 
 Copyright (C) 2026 Yatsuki Renka
 
-除非文件另有说明,本项目以 [GNU Affero General Public License v3.0 only](LICENSE) 发布。你可以使用、修改、分发和商业使用本项目,但分发衍生版本或通过网络向用户提供修改版服务时,必须依照 AGPL-3.0-only 向相应用户提供完整对应源码并保留同一许可证。
+Unless a file states otherwise, this project is released under the
+[GNU Affero General Public License v3.0 only](LICENSE). You may use, modify,
+distribute and commercially use it, but when distributing a derivative or
+offering a modified version to users over a network, you must provide the
+complete corresponding source to those users under AGPL-3.0-only and keep the
+same license.
 
-如需在不遵守 AGPL 开源义务的情况下进行闭源集成或发布,请通过 [GitHub](https://github.com/YatsukiRenka) 与作者另行协商授权。
+For closed-source integration or distribution without the AGPL obligations,
+contact the author through [GitHub](https://github.com/YatsukiRenka) to
+negotiate separate licensing.

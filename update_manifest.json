@@ -7,6 +7,7 @@
     "DEVELOPMENT.md",
     "LICENSE",
     "README.md",
+    "README.zh-CN.md",
     "config.example.json",
     "desktop_launcher.py",
     "frontend/index.html",
